@@ -570,11 +570,9 @@ func (d *Daemon) saveProvider(req ProviderConnectRequest) error {
 	if name == "" {
 		return fmt.Errorf("provider required")
 	}
-	if req.OAuth {
-		return fmt.Errorf("oauth pkce must be completed via harnix auth login %s (desktop will open CLI in a follow-up)", name)
-	}
-	if strings.TrimSpace(req.APIKey) == "" {
-		return fmt.Errorf("api_key required")
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if action == "" {
+		action = "connect"
 	}
 	st, err := auth.Load()
 	if err != nil {
@@ -583,14 +581,28 @@ func (d *Daemon) saveProvider(req ProviderConnectRequest) error {
 	if st.Credentials == nil {
 		st.Credentials = map[string]auth.Credential{}
 	}
-	st.Credentials[name] = auth.Credential{
-		Provider:  name,
-		APIKey:    req.APIKey,
-		BaseURL:   req.BaseURL,
-		Method:    "api_key",
-		UpdatedAt: time.Now().UTC(),
+	switch action {
+	case "disconnect", "remove", "delete":
+		delete(st.Credentials, name)
+		return auth.Save(st)
+	case "connect", "update":
+		if req.OAuth {
+			return fmt.Errorf("oauth pkce must be completed via harnix auth login %s", name)
+		}
+		if strings.TrimSpace(req.APIKey) == "" {
+			return fmt.Errorf("api_key required")
+		}
+		st.Credentials[name] = auth.Credential{
+			Provider:  name,
+			APIKey:    req.APIKey,
+			BaseURL:   req.BaseURL,
+			Method:    "api_key",
+			UpdatedAt: time.Now().UTC(),
+		}
+		return auth.Save(st)
+	default:
+		return fmt.Errorf("action must be connect|disconnect")
 	}
-	return auth.Save(st)
 }
 
 func (d *Daemon) mutateMCP(req MCPConnectRequest) error {

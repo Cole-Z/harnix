@@ -445,22 +445,61 @@ func (d *Daemon) handleReplay(w http.ResponseWriter, r *http.Request, runID stri
 		writeJSON(w, 200, map[string]any{"run_id": runID, "events": evs})
 		return
 	}
-	sp, err := d.spaceForRun(runID)
-	if err != nil {
-		writeErr(w, 404, err.Error())
+	if events, err := d.loadPersistedEvents(runID); err == nil {
+		writeJSON(w, 200, map[string]any{"run_id": runID, "events": events})
 		return
 	}
-	hs, err := harness.NewStore(filepath.Join(sp.Path, ".harnix"))
-	if err != nil {
-		writeErr(w, 500, err.Error())
+	if row, err := d.findPersistedRun(runID); err == nil {
+		writeJSON(w, 200, map[string]any{"run_id": runID, "trace": row, "note": "persisted after restart"})
 		return
 	}
-	events, _, err := hs.LoadEvents(runID)
-	if err != nil {
-		writeErr(w, 404, err.Error())
-		return
+	writeErr(w, 404, "run not found")
+}
+
+func (d *Daemon) loadPersistedEvents(runID string) ([]harness.Event, error) {
+	if sp, err := d.spaceForRun(runID); err == nil {
+		hs, err := harness.NewStore(filepath.Join(sp.Path, ".harnix"))
+		if err == nil {
+			events, _, err := hs.LoadEvents(runID)
+			if err == nil {
+				return events, nil
+			}
+		}
 	}
-	writeJSON(w, 200, map[string]any{"run_id": runID, "events": events})
+	st, err := loadSpaces()
+	if err != nil {
+		return nil, err
+	}
+	for _, sp := range st.Spaces {
+		hs, err := harness.NewStore(filepath.Join(sp.Path, ".harnix"))
+		if err != nil {
+			continue
+		}
+		events, _, err := hs.LoadEvents(runID)
+		if err == nil {
+			return events, nil
+		}
+	}
+	// Also scan persisted run index for space path after restart.
+	if mr, ok := d.getRun(runID); ok {
+		mr.mu.Lock()
+		spaceID := mr.summary.SpaceID
+		mr.mu.Unlock()
+		for _, sp := range st.Spaces {
+			if sp.ID != spaceID {
+				continue
+			}
+			hs, err := harness.NewStore(filepath.Join(sp.Path, ".harnix"))
+			if err != nil {
+				break
+			}
+			events, _, err := hs.LoadEvents(runID)
+			if err == nil {
+				return events, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("not found")
 }
 
 func (d *Daemon) findPersistedRun(runID string) (any, error) {
@@ -624,13 +663,36 @@ func (d *Daemon) handleTranscribe(w http.ResponseWriter, r *http.Request) {
 	d.doTranscribe(w, r, tmp.Name())
 }
 
-func (d *Daemon) doTranscribe(w http.ResponseWriter, r *http.Request, path string) {
+func loadVoiceConfig() config.VoiceConfig {
 	vcfg := config.Default().Voice
+	candidates := []string{
+		"harnix.yaml",
+		filepath.Join(".", "harnix.yaml"),
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates, filepath.Join(home, ".harnix", "harnix.yaml"))
+	}
+	if dir, err := HomeDir(); err == nil {
+		candidates = append(candidates, filepath.Join(dir, "harnix.yaml"))
+	}
+	for _, p := range candidates {
+		cfg, err := config.Load(p)
+		if err != nil {
+			continue
+		}
+		if cfg.Voice.STTProvider != "" || cfg.Voice.STTModel != "" || cfg.Voice.STTAPIKey != "" {
+			return cfg.Voice
+		}
+	}
+	return vcfg
+}
+
+func (d *Daemon) doTranscribe(w http.ResponseWriter, r *http.Request, path string) {
+	vcfg := loadVoiceConfig()
 	q := r.URL.Query().Get("provider")
 	if q != "" {
 		vcfg.STTProvider = q
 	}
-	// Only force mock when explicitly requested; otherwise use configured provider.
 	if vcfg.STTProvider == "" {
 		vcfg.STTProvider = "openai"
 	}
@@ -638,7 +700,10 @@ func (d *Daemon) doTranscribe(w http.ResponseWriter, r *http.Request, path strin
 	if keyProv == "mock" {
 		keyProv = "openai"
 	}
-	key, _ := resolveProviderCreds(keyProv)
+	key := strings.TrimSpace(vcfg.STTAPIKey)
+	if key == "" {
+		key, _ = resolveProviderCreds(keyProv)
+	}
 	tr, err := voice.Transcribe(r.Context(), voice.TranscribeOptions{
 		Config: vcfg, APIKey: key, AudioPath: path,
 		MockText: "mock transcript: summarize this repository",

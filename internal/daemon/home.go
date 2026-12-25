@@ -3,11 +3,13 @@ package daemon
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -388,6 +390,42 @@ func persistRunSummary(sum RunSummary) error {
 	return writeJSONAtomic(p, idx)
 }
 
+// discoveryAddrLoopback reports whether addr (host:port or URL) is loopback-only.
+func discoveryAddrLoopback(addr string) bool {
+	a := strings.TrimSpace(addr)
+	if a == "" {
+		return false
+	}
+	if !strings.Contains(a, "://") {
+		a = "http://" + a
+	}
+	u, err := url.Parse(a)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	if host == "" {
+		host, _, err = net.SplitHostPort(strings.TrimPrefix(addr, "http://"))
+		if err != nil {
+			host = strings.TrimSpace(addr)
+		}
+	}
+	host = strings.Trim(host, "[]")
+	if host == "127.0.0.1" || strings.EqualFold(host, "localhost") || host == "::1" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func discoveryHealthURL(addr string) string {
+	a := strings.TrimSpace(addr)
+	if !strings.Contains(a, "://") {
+		a = "http://" + a
+	}
+	return strings.TrimRight(a, "/") + "/v1/health"
+}
+
 // ReadDiscovery loads ~/.harnix/daemon.json if present and verifies the process is alive + healthy.
 func ReadDiscovery() (*DiscoveryFile, error) {
 	p, err := discoveryPath()
@@ -401,11 +439,14 @@ func ReadDiscovery() (*DiscoveryFile, error) {
 	if d.Addr == "" || d.Token == "" {
 		return nil, fmt.Errorf("incomplete daemon discovery file")
 	}
+	if !discoveryAddrLoopback(d.Addr) {
+		return nil, fmt.Errorf("daemon discovery addr is not loopback")
+	}
 	if d.PID > 0 && !pidAlive(d.PID) {
 		return nil, fmt.Errorf("daemon pid %d not running", d.PID)
 	}
 	client := &http.Client{Timeout: 2 * time.Second}
-	req, err := http.NewRequest(http.MethodGet, "http://"+d.Addr+"/v1/health", nil)
+	req, err := http.NewRequest(http.MethodGet, discoveryHealthURL(d.Addr), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -420,18 +461,4 @@ func ReadDiscovery() (*DiscoveryFile, error) {
 		return nil, fmt.Errorf("daemon health status %d", resp.StatusCode)
 	}
 	return &d, nil
-}
-
-func pidAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	if runtime.GOOS == "windows" {
-		// Best-effort: health check is authoritative on Windows.
-		return true
-	}
-	if _, err := os.Stat(filepath.Join("/proc", strconv.Itoa(pid))); err == nil {
-		return true
-	}
-	return false
 }

@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{Manager, RunEvent, State};
+use tauri::State;
 
 #[derive(Debug, Deserialize)]
 struct DiscoveryFile {
@@ -21,6 +21,7 @@ pub struct DaemonDiscovery {
 }
 
 pub struct DaemonState {
+    /// Held only until healthy; then detached so the daemon outlives the UI.
     spawned_child: Mutex<Option<Child>>,
 }
 
@@ -46,10 +47,11 @@ fn read_discovery() -> Option<DiscoveryFile> {
 
 #[cfg(unix)]
 fn pid_alive(pid: i32) -> bool {
+    let pid_s = pid.to_string();
     Command::new("kill")
-        .args(["-0", pid.to_string()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .args(["-0", &pid_s])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
@@ -76,7 +78,48 @@ fn normalize_http_base(addr: &str) -> String {
     }
 }
 
+fn host_is_loopback(host: &str) -> bool {
+    let h = host.trim().trim_matches(|c| c == '[' || c == ']');
+    h.eq_ignore_ascii_case("localhost")
+        || h == "127.0.0.1"
+        || h == "::1"
+        || h.parse::<std::net::IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
+}
+
+/// Extract hostname from `host:port`, `[::1]:port`, or `http://host:port/...`.
+fn discovery_host(addr: &str) -> Option<String> {
+    let mut a = addr.trim();
+    if let Some(rest) = a.strip_prefix("http://") {
+        a = rest;
+    } else if let Some(rest) = a.strip_prefix("https://") {
+        a = rest;
+    }
+    let a = a.split('/').next().unwrap_or(a);
+    if let Some(rest) = a.strip_prefix('[') {
+        let end = rest.find(']')?;
+        return Some(rest[..end].to_string());
+    }
+    // host:port — split on last ':' only when it looks like IPv4/hostname
+    if let Some((host, _port)) = a.rsplit_once(':') {
+        if !host.is_empty() && !host.contains(':') {
+            return Some(host.to_string());
+        }
+    }
+    Some(a.to_string())
+}
+
+fn discovery_addr_loopback(addr: &str) -> bool {
+    discovery_host(addr)
+        .map(|h| host_is_loopback(&h))
+        .unwrap_or(false)
+}
+
 fn health_ok(addr: &str, token: &str) -> bool {
+    if !discovery_addr_loopback(addr) {
+        return false;
+    }
     let url = format!("{}/v1/health", normalize_http_base(addr));
     let client = match reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(3))
@@ -95,19 +138,47 @@ fn health_ok(addr: &str, token: &str) -> bool {
 }
 
 fn verify_discovery(d: &DiscoveryFile) -> bool {
-    pid_alive(d.pid) && health_ok(&d.addr, &d.token)
+    discovery_addr_loopback(&d.addr) && pid_alive(d.pid) && health_ok(&d.addr, &d.token)
+}
+
+fn candidate_sidecar_paths() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            out.push(dir.join("harnix"));
+            out.push(dir.join("harnix.exe"));
+            // macOS .app/Contents/MacOS → sibling Resources/harnix
+            if dir.file_name().and_then(|s| s.to_str()) == Some("MacOS") {
+                if let Some(contents) = dir.parent() {
+                    out.push(contents.join("Resources").join("harnix"));
+                    out.push(contents.join("MacOS").join("harnix"));
+                }
+            }
+        }
+    }
+    out
 }
 
 fn find_harnix_binary() -> Option<PathBuf> {
+    for p in candidate_sidecar_paths() {
+        if p.is_file() {
+            return Some(p);
+        }
+    }
     which::which("harnix").ok()
 }
 
 fn spawn_daemon() -> Result<Child, String> {
-    let bin = find_harnix_binary().ok_or_else(|| "harnix not found on PATH".to_string())?;
-    Command::new(bin)
+    let bin = find_harnix_binary().ok_or_else(|| {
+        "harnix not found next to the app binary or on PATH".to_string()
+    })?;
+    Command::new(&bin)
         .arg("daemon")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("failed to spawn harnix daemon: {e}"))
+        .map_err(|e| format!("failed to spawn {}: {e}", bin.display()))
 }
 
 fn wait_for_healthy(timeout: Duration) -> Result<DiscoveryFile, String> {
@@ -157,6 +228,13 @@ async fn ensure_daemon(state: State<'_, DaemonState>) -> Result<DaemonDiscovery,
         .await
         .map_err(|e| e.to_string())??;
 
+    // Detach: forget the Child handle so Drop does not kill the persistent daemon.
+    if let Ok(mut guard) = state.spawned_child.lock() {
+        if let Some(child) = guard.take() {
+            std::mem::forget(child);
+        }
+    }
+
     Ok(discovery_from_file(d))
 }
 
@@ -182,15 +260,6 @@ async fn notify(app: tauri::AppHandle, title: String, body: String) -> Result<()
         .map_err(|e| e.to_string())
 }
 
-fn stop_spawned_daemon(state: &DaemonState) {
-    if let Ok(mut guard) = state.spawned_child.lock() {
-        if let Some(mut child) = guard.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -203,13 +272,7 @@ pub fn run() {
             daemon_discovery,
             ensure_daemon,
         ])
-        .build(tauri::generate_context!())
-        .expect("error while building tauri application")
-        .run(|app, event| {
-            if matches!(event, RunEvent::Exit) {
-                if let Some(state) = app.try_state::<DaemonState>() {
-                    stop_spawned_daemon(&state);
-                }
-            }
-        });
+        // No Exit kill — daemon stays persistent with valid daemon.json.
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
 }

@@ -66,11 +66,15 @@ export function Studio({
       onEvent: (ev) => {
         setEvents((prev) => [...prev, ev])
         if (ev.type === 'approval_requested' && ev.payload) {
+          const args =
+            (ev.payload.arguments as Record<string, unknown> | undefined) ??
+            (ev.payload.args as Record<string, unknown> | undefined) ??
+            {}
           setApproval({
             id: String(ev.payload.approval_id ?? ev.payload.id ?? ''),
             run_id: selectedRunId,
             tool: String(ev.payload.tool ?? 'tool'),
-            args: (ev.payload.args as Record<string, unknown>) ?? {},
+            args,
             created_at: ev.ts,
           })
           void notifyOS(
@@ -78,14 +82,34 @@ export function Studio({
             `${String(ev.payload.tool ?? 'tool')} is waiting for your decision`,
           )
         }
-        if (ev.type === 'run_end' || (ev.type === 'status' && ev.payload?.status === 'done')) {
-          void notifyOS('Harnix — Done', 'Agent run finished')
+        if (ev.type === 'approval_resolved') {
+          setApproval(null)
+        }
+        if (
+          ev.type === 'run_end' ||
+          (ev.type === 'status' &&
+            (ev.payload?.status === 'done' ||
+              ev.payload?.status === 'canceled' ||
+              ev.payload?.status === 'error'))
+        ) {
+          setApproval(null)
+          if (ev.type === 'run_end' || ev.payload?.status === 'done') {
+            void notifyOS('Harnix — Done', 'Agent run finished')
+          }
           onRefreshRuns()
         }
       },
     })
     return unsub
   }, [selectedRunId, onRefreshRuns])
+
+  // Never show ApprovalBar for terminal runs (stale SSE history).
+  useEffect(() => {
+    if (!primaryRun) return
+    if (primaryRun.status !== 'blocked') {
+      setApproval(null)
+    }
+  }, [primaryRun?.status, primaryRun?.id])
 
   useEffect(() => {
     if (!compareRun?.id) {
@@ -126,6 +150,7 @@ export function Studio({
     setCanceling(true)
     try {
       await api.cancelRun(primaryRun.id)
+      setApproval(null)
       onRefreshRuns()
     } catch (e) {
       console.error(e)
@@ -265,7 +290,9 @@ export function Studio({
         />
       </div>
 
-      {approval && <ApprovalBar approval={approval} onDecision={handleApproval} />}
+      {approval && primaryRun?.status === 'blocked' && (
+        <ApprovalBar approval={approval} onDecision={handleApproval} />
+      )}
 
       <div className={`grid min-h-0 flex-1 ${split ? 'grid-cols-2' : 'grid-cols-1'}`}>
         <section className="min-h-0 overflow-y-auto border-r border-border">

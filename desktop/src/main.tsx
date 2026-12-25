@@ -6,10 +6,14 @@ import { initApi } from './lib/api'
 import { initTheme } from './lib/theme'
 
 initTheme()
-void initApi()
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-)
+async function boot() {
+  await initApi()
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  )
+}
+
+void boot()

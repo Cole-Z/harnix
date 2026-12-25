@@ -139,6 +139,8 @@ type ProviderConnectRequest struct {
 	APIKey   string `json:"api_key,omitempty"`
 	BaseURL  string `json:"base_url,omitempty"`
 	OAuth    bool   `json:"oauth,omitempty"`
+	// Action is "connect" (default) or "disconnect" to remove stored credentials.
+	Action string `json:"action,omitempty"`
 }
 
 // MCPConnectRequest is POST /v1/connections/mcp.

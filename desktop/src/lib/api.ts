@@ -94,6 +94,7 @@ export interface ProviderConnectRequest {
   api_key?: string
   base_url?: string
   oauth?: boolean
+  action?: 'connect' | 'disconnect' | 'update' | 'remove' | 'delete'
 }
 
 export interface MCPConnectRequest {
@@ -167,6 +168,23 @@ export function buildApiUrl(path: string, base?: string): string {
   return `${root}${p}`
 }
 
+/** Parse `{"error":"..."}` bodies into human-readable messages (never raw JSON). */
+export function formatApiError(text: string, status: number, path: string): string {
+  const trimmed = text.trim()
+  if (!trimmed) return `HTTP ${status} ${path}`
+  try {
+    const parsed = JSON.parse(trimmed) as { error?: unknown; message?: unknown }
+    if (typeof parsed.error === 'string' && parsed.error.trim()) return parsed.error.trim()
+    if (typeof parsed.message === 'string' && parsed.message.trim()) return parsed.message.trim()
+  } catch {
+    /* not JSON */
+  }
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    return `Request failed (${status})`
+  }
+  return trimmed
+}
+
 export function setDaemonDiscovery(addr: string, token?: string): void {
   let normalized = addr.trim().replace(/\/$/, '')
   if (normalized && !/^https?:\/\//i.test(normalized)) {
@@ -207,7 +225,7 @@ export class HarnixApi {
     })
     if (!res.ok) {
       const text = await res.text().catch(() => '')
-      throw new Error(text || `HTTP ${res.status} ${path}`)
+      throw new Error(formatApiError(text, res.status, path))
     }
     if (res.status === 204) return undefined as T
     return (await res.json()) as T
@@ -314,6 +332,7 @@ export class HarnixApi {
     let closed = false
     let attempt = 0
     let abort: AbortController | null = null
+    const seenSeq = new Set<number>()
 
     const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
@@ -323,7 +342,19 @@ export class HarnixApi {
       const raw = dataLine.slice(5).trim()
       if (!raw || raw === '[DONE]') return
       try {
-        handler.onEvent(JSON.parse(raw) as StreamEvent)
+        const ev = JSON.parse(raw) as StreamEvent
+        const seqRaw = ev.payload?.seq
+        const seq =
+          typeof seqRaw === 'number'
+            ? seqRaw
+            : typeof seqRaw === 'string' && seqRaw !== ''
+              ? Number(seqRaw)
+              : NaN
+        if (Number.isFinite(seq)) {
+          if (seenSeq.has(seq)) return
+          seenSeq.add(seq)
+        }
+        handler.onEvent(ev)
       } catch {
         /* malformed chunk */
       }

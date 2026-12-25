@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { api, type ConnectionsResponse, type MCPConnection, type ProviderConnection } from '../lib/api'
+import { api, formatApiError, type ConnectionsResponse, type MCPConnection, type ProviderConnection } from '../lib/api'
+
+function errMessage(e: unknown): string {
+  if (e instanceof Error) return formatApiError(e.message, 0, '')
+  return String(e)
+}
 
 export function Connections() {
   const [data, setData] = useState<ConnectionsResponse | null>(null)
@@ -11,7 +16,7 @@ export function Connections() {
     api
       .getConnections()
       .then(setData)
-      .catch((e: Error) => setError(e.message))
+      .catch((e: unknown) => setError(errMessage(e)))
       .finally(() => setLoading(false))
   }, [])
 
@@ -65,6 +70,7 @@ function ProviderCard({
   const [baseUrl, setBaseUrl] = useState(item.base_url ?? '')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false)
 
   const save = async () => {
     setBusy(true)
@@ -72,6 +78,7 @@ function ProviderCard({
     try {
       await api.connectProvider({
         provider: item.id,
+        action: 'connect',
         api_key: apiKey.trim(),
         base_url: baseUrl.trim() || undefined,
       })
@@ -79,25 +86,28 @@ function ProviderCard({
       setOpen(false)
       onUpdated()
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      setErr(errMessage(e))
     } finally {
       setBusy(false)
     }
   }
 
   const disconnect = async () => {
-    if (!window.confirm(`Disconnect ${item.name}? This requires clearing stored credentials.`)) return
     setBusy(true)
     setErr(null)
     try {
-      await api.connectProvider({ provider: item.id, api_key: '' })
+      await api.connectProvider({ provider: item.id, action: 'disconnect' })
+      setConfirmDisconnect(false)
+      setOpen(false)
       onUpdated()
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      setErr(errMessage(e))
     } finally {
       setBusy(false)
     }
   }
+
+  const canEditKey = item.auth === 'api_key' || item.auth === 'oauth' || item.auth === 'env'
 
   return (
     <div className="panel p-4">
@@ -115,7 +125,12 @@ function ProviderCard({
         {item.kind} · {item.auth}
       </p>
       {item.detail && <p className="mt-2 text-xs text-fg-faint">{item.detail}</p>}
-      {!readOnly && (
+      {item.id === 'openrouter' && (
+        <p className="mt-2 text-xs text-fg-faint">
+          OAuth: run <span className="font-mono">harnix auth login openrouter</span> in a terminal.
+        </p>
+      )}
+      {!readOnly && canEditKey && (
         <div className="mt-3 space-y-2">
           <button type="button" className="btn-ghost text-xs" onClick={() => setOpen((o) => !o)}>
             {open ? 'Close' : item.connected ? 'Update key' : 'Connect'}
@@ -137,14 +152,39 @@ function ProviderCard({
                 onChange={(e) => setBaseUrl(e.target.value)}
               />
               {err && <p className="text-xs text-red-600 dark:text-red-400">{err}</p>}
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <button type="button" className="btn-primary text-xs" disabled={busy || !apiKey.trim()} onClick={() => void save()}>
                   Save
                 </button>
-                {item.connected && (
-                  <button type="button" className="btn-ghost text-xs" disabled={busy} onClick={() => void disconnect()}>
+                {item.connected && !confirmDisconnect && (
+                  <button
+                    type="button"
+                    className="btn-ghost text-xs"
+                    disabled={busy}
+                    onClick={() => setConfirmDisconnect(true)}
+                  >
                     Disconnect
                   </button>
+                )}
+                {item.connected && confirmDisconnect && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn-ghost text-xs text-red-600 dark:text-red-400"
+                      disabled={busy}
+                      onClick={() => void disconnect()}
+                    >
+                      Confirm disconnect
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost text-xs"
+                      disabled={busy}
+                      onClick={() => setConfirmDisconnect(false)}
+                    >
+                      Cancel
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -175,7 +215,7 @@ function McpSection({ mcp, onUpdated }: { mcp: MCPConnection[]; onUpdated: () =>
       })
       onUpdated()
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      setErr(errMessage(e))
     } finally {
       setBusy(false)
     }
@@ -204,7 +244,7 @@ function McpSection({ mcp, onUpdated }: { mcp: MCPConnection[]; onUpdated: () =>
       setShowAdd(false)
       onUpdated()
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      setErr(errMessage(e))
     } finally {
       setBusy(false)
     }

@@ -20,6 +20,7 @@ interface StudioProps {
   selectedRunId: string | null
   onRunCreated: (run: RunSummary) => void
   onRefreshRuns: () => void
+  onCreateSpaceRequest?: () => void
 }
 
 export function Studio({
@@ -29,6 +30,7 @@ export function Studio({
   selectedRunId,
   onRunCreated,
   onRefreshRuns,
+  onCreateSpaceRequest,
 }: StudioProps) {
   const [prompt, setPrompt] = useState('')
   const [provider, setProvider] = useState<ProviderId>('mock')
@@ -40,22 +42,26 @@ export function Studio({
   const [compareEvents, setCompareEvents] = useState<StreamEvent[]>([])
   const [approval, setApproval] = useState<Approval | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [canceling, setCanceling] = useState(false)
   const [recording, setRecording] = useState(false)
   const mediaRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
 
   const space = spaces.find((s) => s.id === activeSpaceId) ?? spaces[0]
+  const noSpaces = spaces.length === 0
   const primaryRun = runs.find((r) => r.id === selectedRunId)
   const compareRun = primaryRun?.compare_with
     ? runs.find((r) => r.id === primaryRun.compare_with || r.compare_of === primaryRun.id)
     : runs.find((r) => r.compare_of === primaryRun?.id)
 
+  const canCancel =
+    primaryRun && (primaryRun.status === 'working' || primaryRun.status === 'blocked')
+
   useEffect(() => {
-    if (!selectedRunId) {
-      setEvents([])
-      setCompareEvents([])
-      return
-    }
+    setEvents([])
+    setCompareEvents([])
+    setApproval(null)
+    if (!selectedRunId) return
     const unsub = api.subscribeRunEvents(selectedRunId, {
       onEvent: (ev) => {
         setEvents((prev) => [...prev, ev])
@@ -74,11 +80,12 @@ export function Studio({
         }
         if (ev.type === 'run_end' || (ev.type === 'status' && ev.payload?.status === 'done')) {
           void notifyOS('Harnix — Done', 'Agent run finished')
+          onRefreshRuns()
         }
       },
     })
     return unsub
-  }, [selectedRunId])
+  }, [selectedRunId, onRefreshRuns])
 
   useEffect(() => {
     if (!compareRun?.id) {
@@ -91,7 +98,7 @@ export function Studio({
   }, [compareRun?.id])
 
   const submit = useCallback(async () => {
-    if (!space || !prompt.trim()) return
+    if (!space || !prompt.trim() || noSpaces) return
     setSubmitting(true)
     try {
       const compareWith = compareMode ? `${compareProvider}/${compareModel}` : undefined
@@ -104,6 +111,7 @@ export function Studio({
       })
       setEvents([])
       setCompareEvents([])
+      setApproval(null)
       setPrompt('')
       onRunCreated(run)
     } catch (e) {
@@ -111,7 +119,20 @@ export function Studio({
     } finally {
       setSubmitting(false)
     }
-  }, [space, prompt, compareMode, compareProvider, compareModel, provider, model, onRunCreated])
+  }, [space, prompt, compareMode, compareProvider, compareModel, provider, model, onRunCreated, noSpaces])
+
+  const cancelRun = async () => {
+    if (!primaryRun?.id || !canCancel) return
+    setCanceling(true)
+    try {
+      await api.cancelRun(primaryRun.id)
+      onRefreshRuns()
+    } catch (e) {
+      console.error(e)
+    } finally {
+      setCanceling(false)
+    }
+  }
 
   const mockDemo = () => {
     setProvider('mock')
@@ -161,21 +182,25 @@ export function Studio({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header className="flex flex-wrap items-center gap-3 border-b border-border px-4 py-3">
+      <header
+        className={`studio-toolbar flex items-center gap-2 border-b border-border px-4 py-3 ${
+          split ? 'flex-nowrap overflow-x-auto' : 'flex-wrap'
+        }`}
+      >
         <ModelSelector
           provider={provider}
           model={model}
           onProviderChange={setProvider}
           onModelChange={setModel}
         />
-        <label className="flex items-center gap-2 text-xs text-fg-muted">
+        <label className="flex shrink-0 items-center gap-2 text-xs text-fg-muted">
           <input
             type="checkbox"
             className="rounded border-border"
             checked={compareMode}
             onChange={(e) => setCompareMode(e.target.checked)}
           />
-          Compare mode
+          Compare
         </label>
         {compareMode && (
           <ModelSelector
@@ -186,23 +211,47 @@ export function Studio({
             compact
           />
         )}
-        <button type="button" className="btn-ghost text-xs" onClick={mockDemo}>
+        <button type="button" className="btn-ghost shrink-0 text-xs" onClick={mockDemo}>
           Mock demo
         </button>
-        <div className="ml-auto flex gap-2">
+        <div className="ml-auto flex shrink-0 gap-2">
+          {canCancel && (
+            <button
+              type="button"
+              className="btn-ghost text-xs text-red-600 dark:text-red-400"
+              disabled={canceling}
+              onClick={() => void cancelRun()}
+            >
+              Cancel run
+            </button>
+          )}
           <button
             type="button"
-            className={`btn-ghost text-xs ${recording ? 'border-accent text-accent' : ''}`}
+            className={`btn-ghost shrink-0 text-xs ${recording ? 'border-accent text-accent' : ''}`}
             onClick={toggleMic}
             aria-pressed={recording}
           >
             {recording ? 'Stop mic' : 'Voice'}
           </button>
-          <button type="button" className="btn-primary text-xs" disabled={submitting} onClick={submit}>
+          <button
+            type="button"
+            className="btn-primary shrink-0 text-xs"
+            disabled={submitting || noSpaces || !space}
+            onClick={submit}
+          >
             Run
           </button>
         </div>
       </header>
+
+      {noSpaces && (
+        <div className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-lg border border-dashed border-accent/40 bg-accent-muted px-4 py-3 text-sm">
+          <p className="text-fg-muted">No workspace spaces yet. Create one to run agents.</p>
+          <button type="button" className="btn-primary text-xs" onClick={onCreateSpaceRequest}>
+            + Create Space
+          </button>
+        </div>
+      )}
 
       <div className="border-b border-border px-4 py-3">
         <textarea

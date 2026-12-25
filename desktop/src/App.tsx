@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Connections } from './components/Connections'
+import { CreateSpaceModal } from './components/CreateSpaceModal'
 import { Guardrails } from './components/Guardrails'
 import { Observability } from './components/Observability'
 import { Sidebar, type NavView } from './components/Sidebar'
@@ -15,6 +16,11 @@ export default function App() {
   const [activeSpaceId, setActiveSpaceId] = useState<string | null>(null)
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
   const [theme, setTheme] = useState<ThemeMode>(() => getStoredTheme())
+  const [createOpen, setCreateOpen] = useState(false)
+  const [createPath, setCreatePath] = useState('')
+  const [createName, setCreateName] = useState('')
+  const [createBusy, setCreateBusy] = useState(false)
+  const [createError, setCreateError] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
     try {
@@ -40,18 +46,33 @@ export default function App() {
     applyTheme(next)
   }
 
-  const onNewSpace = async () => {
-    const path = await pickWorkspaceFolder()
-    if (!path) return
-    const name = window.prompt('Space name', path.split(/[/\\]/).filter(Boolean).pop() ?? 'Space')
-    if (!name) return
+  const beginCreateSpace = async (prefillPath?: string) => {
+    let path = prefillPath ?? ''
+    if (!path) {
+      const picked = await pickWorkspaceFolder()
+      if (!picked) return
+      path = picked
+    }
+    const name = path.split(/[/\\]/).filter(Boolean).pop() ?? 'Space'
+    setCreatePath(path)
+    setCreateName(name)
+    setCreateError(null)
+    setCreateOpen(true)
+  }
+
+  const submitCreateSpace = async (name: string, path: string) => {
+    setCreateBusy(true)
+    setCreateError(null)
     try {
       const s = await api.createSpace({ name, path, default_provider: 'mock', default_model: 'mock-demo' })
       setSpaces((prev) => [...prev, s])
       setActiveSpaceId(s.id)
       setView('studio')
+      setCreateOpen(false)
     } catch (e) {
-      window.alert(e instanceof Error ? e.message : String(e))
+      setCreateError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setCreateBusy(false)
     }
   }
 
@@ -61,6 +82,7 @@ export default function App() {
         runs={runs}
         spaces={spaces}
         activeSpaceId={activeSpaceId}
+        selectedRunId={selectedRunId}
         view={view}
         theme={theme}
         onThemeCycle={cycleTheme}
@@ -70,7 +92,7 @@ export default function App() {
           setView('studio')
         }}
         onSelectSpace={setActiveSpaceId}
-        onNewSpace={() => void onNewSpace()}
+        onNewSpace={() => void beginCreateSpace()}
       />
       <main className="flex min-w-0 flex-1 flex-col">
         {view === 'studio' && (
@@ -84,6 +106,7 @@ export default function App() {
               setSelectedRunId(run.id)
             }}
             onRefreshRuns={refresh}
+            onCreateSpaceRequest={() => void beginCreateSpace()}
           />
         )}
         {view === 'connections' && <Connections />}
@@ -92,6 +115,15 @@ export default function App() {
         )}
         {view === 'guardrails' && <Guardrails />}
       </main>
+      <CreateSpaceModal
+        open={createOpen}
+        defaultPath={createPath}
+        defaultName={createName}
+        busy={createBusy}
+        error={createError}
+        onCancel={() => setCreateOpen(false)}
+        onSubmit={(name, path) => void submitCreateSpace(name, path)}
+      />
     </div>
   )
 }

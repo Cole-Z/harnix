@@ -124,11 +124,20 @@ export interface TraceResponse {
 }
 
 export interface DiffResponse {
+  a?: RunSummary & { output_preview?: string }
+  b?: RunSummary & { output_preview?: string }
   [key: string]: unknown
 }
 
 export interface ReplayResponse {
+  events?: StreamEvent[]
   [key: string]: unknown
+}
+
+function isTauriRuntime(): boolean {
+  if (typeof window === 'undefined') return false
+  const w = window as Window & { __TAURI__?: unknown; __TAURI_INTERNALS__?: unknown }
+  return w.__TAURI__ != null || w.__TAURI_INTERNALS__ != null
 }
 
 export function resolveApiBase(env: ImportMetaEnv = import.meta.env): string {
@@ -167,6 +176,7 @@ export type RunEventsHandler = {
   onEvent: (event: StreamEvent) => void
   onError?: (err: Error) => void
   onClose?: () => void
+  onReconnecting?: (attempt: number) => void
 }
 
 export class HarnixApi {
@@ -297,56 +307,103 @@ export class HarnixApi {
     const tok = this.token ?? resolveToken()
     if (tok) headers.Authorization = `Bearer ${tok}`
 
-    const controller = new AbortController()
     let closed = false
+    let attempt = 0
+    let abort: AbortController | null = null
 
-    ;(async () => {
+    const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
+    const parseBlock = (block: string) => {
+      const dataLine = block.split('\n').find((l) => l.startsWith('data:'))
+      if (!dataLine) return
+      const raw = dataLine.slice(5).trim()
+      if (!raw || raw === '[DONE]') return
       try {
-        const res = await fetch(url, {
-          headers,
-          signal: controller.signal,
-        })
-        if (!res.ok || !res.body) {
-          throw new Error(`SSE ${res.status}`)
-        }
-        const reader = res.body.getReader()
-        const decoder = new TextDecoder()
-        let buffer = ''
-        while (!closed) {
-          const { done, value } = await reader.read()
-          if (done) break
-          buffer += decoder.decode(value, { stream: true })
-          const parts = buffer.split('\n\n')
-          buffer = parts.pop() ?? ''
-          for (const block of parts) {
-            const dataLine = block.split('\n').find((l) => l.startsWith('data:'))
-            if (!dataLine) continue
-            const raw = dataLine.slice(5).trim()
-            if (!raw || raw === '[DONE]') continue
-            try {
-              handler.onEvent(JSON.parse(raw) as StreamEvent)
-            } catch {
-              /* ignore malformed chunk */
-            }
-          }
-        }
-      } catch (e) {
-        if (!closed && handler.onError) {
-          handler.onError(e instanceof Error ? e : new Error(String(e)))
-        }
-      } finally {
-        if (!closed && handler.onClose) handler.onClose()
+        handler.onEvent(JSON.parse(raw) as StreamEvent)
+      } catch {
+        /* malformed chunk */
       }
-    })()
+    }
+
+    const connect = async () => {
+      while (!closed) {
+        abort = new AbortController()
+        try {
+          const res = await fetch(url, { headers, signal: abort.signal })
+          if (!res.ok || !res.body) {
+            throw new Error(`SSE ${res.status}`)
+          }
+          attempt = 0
+          const reader = res.body.getReader()
+          const decoder = new TextDecoder()
+          let buffer = ''
+          while (!closed) {
+            const { done, value } = await reader.read()
+            if (done) break
+            buffer += decoder.decode(value, { stream: true })
+            const parts = buffer.split('\n\n')
+            buffer = parts.pop() ?? ''
+            for (const block of parts) parseBlock(block)
+          }
+          if (!closed) {
+            attempt += 1
+            handler.onReconnecting?.(attempt)
+            await sleep(Math.min(1000 * 2 ** (attempt - 1), 15000))
+          }
+        } catch (e) {
+          if (closed) break
+          if (handler.onError) {
+            handler.onError(e instanceof Error ? e : new Error(String(e)))
+          }
+          attempt += 1
+          handler.onReconnecting?.(attempt)
+          await sleep(Math.min(1000 * 2 ** (attempt - 1), 15000))
+        }
+      }
+      if (!closed && handler.onClose) handler.onClose()
+    }
+
+    void connect()
 
     return () => {
       closed = true
-      controller.abort()
+      abort?.abort()
     }
   }
 }
 
-export const api = new HarnixApi()
+let apiInstance = new HarnixApi()
+
+export function refreshApiClient(): HarnixApi {
+  apiInstance = new HarnixApi(resolveApiBase(), resolveToken())
+  return apiInstance
+}
+
+export function getApi(): HarnixApi {
+  return apiInstance
+}
+
+/** @deprecated use getApi() — kept for existing imports */
+export const api = new Proxy({} as HarnixApi, {
+  get(_target, prop: keyof HarnixApi) {
+    const value = apiInstance[prop]
+    return typeof value === 'function' ? value.bind(apiInstance) : value
+  },
+})
+
+export async function initApi(): Promise<void> {
+  if (!isTauriRuntime()) return
+  try {
+    const { invoke } = await import('@tauri-apps/api/core')
+    const discovery = await invoke<{ addr: string; token: string }>('ensure_daemon')
+    if (discovery?.addr) {
+      setDaemonDiscovery(discovery.addr, discovery.token)
+      refreshApiClient()
+    }
+  } catch (e) {
+    console.warn('ensure_daemon failed', e)
+  }
+}
 
 export const PROVIDERS = [
   'mock',

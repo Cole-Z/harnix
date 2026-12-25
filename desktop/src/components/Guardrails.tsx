@@ -8,9 +8,11 @@ type Mode = 'allow' | 'ask' | 'deny'
 export function Guardrails() {
   const [policy, setPolicy] = useState<PolicyView>({ allow: [], ask: [], deny: [] })
   const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    api.getPolicy().then(setPolicy).catch(console.error)
+    api.getPolicy().then(setPolicy).catch((e) => setError(e instanceof Error ? e.message : String(e)))
   }, [])
 
   const modeFor = (tool: string): Mode => {
@@ -20,6 +22,7 @@ export function Guardrails() {
   }
 
   const setMode = (tool: string, mode: Mode) => {
+    setSaved(false)
     setPolicy((prev) => {
       const allow = prev.allow.filter((t) => t !== tool)
       const ask = prev.ask.filter((t) => t !== tool)
@@ -33,9 +36,14 @@ export function Guardrails() {
 
   const save = async () => {
     setSaving(true)
+    setError(null)
+    setSaved(false)
     try {
       const next = await api.putPolicy(policy)
       setPolicy(next)
+      setSaved(true)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
     } finally {
       setSaving(false)
     }
@@ -78,9 +86,13 @@ export function Guardrails() {
           </tbody>
         </table>
       </div>
-      <button type="button" className="btn-primary mt-4" disabled={saving} onClick={save}>
-        Save policy
-      </button>
+      <div className="mt-4 flex items-center gap-3">
+        <button type="button" className="btn-primary" disabled={saving} onClick={() => void save()}>
+          Save policy
+        </button>
+        {saved && <span className="text-sm text-accent">Saved</span>}
+        {error && <span className="text-sm text-red-600 dark:text-red-400">{error}</span>}
+      </div>
     </div>
   )
 }

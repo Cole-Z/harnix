@@ -25,6 +25,7 @@ interface SidebarProps {
   runs: RunSummary[]
   spaces: Space[]
   activeSpaceId: string | null
+  selectedRunId: string | null
   view: NavView
   theme: ThemeMode
   onThemeCycle: () => void
@@ -38,6 +39,7 @@ export function Sidebar({
   runs,
   spaces,
   activeSpaceId,
+  selectedRunId,
   view,
   theme,
   onThemeCycle,
@@ -69,32 +71,42 @@ export function Sidebar({
 
       <section className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2 py-2">
         <h2 className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-fg-faint">
-          Agents
+          Agents queue
         </h2>
         <ul className="space-y-0.5">
           {ordered.length === 0 && (
             <li className="px-2 py-2 text-xs text-fg-faint">No active runs</li>
           )}
-          {ordered.map((run) => (
-            <li key={run.id}>
-              <button
-                type="button"
-                className="flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left text-xs hover:bg-surface-overlay"
-                onClick={() => onSelectRun(run.id)}
-              >
-                <span className="flex w-full items-center gap-2">
-                  <StatusDot status={run.status} />
-                  <span className="min-w-0 flex-1 truncate font-medium text-fg">{run.model}</span>
-                  <span className="shrink-0 font-mono text-[10px] text-accent">
-                    ${run.cost_usd.toFixed(3)}
+          {ordered.map((run) => {
+            const active = run.id === selectedRunId
+            return (
+              <li key={run.id}>
+                <button
+                  type="button"
+                  className={`flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
+                    active
+                      ? 'bg-accent-muted ring-1 ring-accent/30'
+                      : 'hover:bg-surface-overlay'
+                  }`}
+                  onClick={() => onSelectRun(run.id)}
+                >
+                  <span className="flex w-full items-center gap-2">
+                    <StatusDot status={run.status} />
+                    <span className="min-w-0 flex-1 truncate font-medium text-fg">{run.model}</span>
+                    <span className="shrink-0 font-mono text-[10px] text-accent">
+                      ${run.cost_usd.toFixed(3)}
+                    </span>
                   </span>
-                </span>
-                <span className="pl-4 font-mono text-[10px] text-fg-faint">
-                  {STATUS_LABEL[run.status] ?? run.status} · {run.provider}
-                </span>
-              </button>
-            </li>
-          ))}
+                  <span className="truncate pl-4 text-[10px] text-fg-faint" title={run.prompt}>
+                    {run.prompt || '(no prompt)'}
+                  </span>
+                  <span className="pl-4 font-mono text-[10px] text-fg-faint">
+                    {STATUS_LABEL[run.status] ?? run.status} · {run.provider}
+                  </span>
+                </button>
+              </li>
+            )
+          })}
         </ul>
 
         <h2 className="mt-3 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-fg-faint">

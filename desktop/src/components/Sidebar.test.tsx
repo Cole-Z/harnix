@@ -24,6 +24,7 @@ describe('Sidebar', () => {
         ]}
         spaces={[{ id: 's1', name: 'Default', path: '/tmp' }]}
         activeSpaceId="s1"
+        selectedRunId="r1"
         view="studio"
         theme="dark"
         onThemeCycle={vi.fn()}

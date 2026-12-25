@@ -233,6 +233,10 @@ func (d *Daemon) executeRun(ctx context.Context, mr *managedRun, sp *Space, prov
 	reg.Ask = d.makeAskFunc(runID)
 
 	listener := func(ev harness.Event) {
+		// Daemon already published run_start when the managed run was created.
+		if ev.Type == harness.EventRunStart {
+			return
+		}
 		payload := ev.Payload
 		if payload == nil {
 			payload = map[string]any{}

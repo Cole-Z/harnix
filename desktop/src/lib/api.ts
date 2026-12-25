@@ -168,7 +168,11 @@ export function buildApiUrl(path: string, base?: string): string {
 }
 
 export function setDaemonDiscovery(addr: string, token?: string): void {
-  localStorage.setItem(STORAGE_ADDR, addr.replace(/\/$/, ''))
+  let normalized = addr.trim().replace(/\/$/, '')
+  if (normalized && !/^https?:\/\//i.test(normalized)) {
+    normalized = `http://${normalized}`
+  }
+  localStorage.setItem(STORAGE_ADDR, normalized)
   if (token) localStorage.setItem(STORAGE_TOKEN, token)
 }
 

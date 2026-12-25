@@ -67,8 +67,17 @@ fn pid_alive(pid: i32) -> bool {
         .unwrap_or(false)
 }
 
+fn normalize_http_base(addr: &str) -> String {
+    let a = addr.trim().trim_end_matches('/');
+    if a.starts_with("http://") || a.starts_with("https://") {
+        a.to_string()
+    } else {
+        format!("http://{a}")
+    }
+}
+
 fn health_ok(addr: &str, token: &str) -> bool {
-    let url = format!("{}/v1/health", addr.trim_end_matches('/'));
+    let url = format!("{}/v1/health", normalize_http_base(addr));
     let client = match reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(3))
         .build()
@@ -79,6 +88,7 @@ fn health_ok(addr: &str, token: &str) -> bool {
     client
         .get(&url)
         .header("Authorization", format!("Bearer {}", token))
+        .header("Host", "127.0.0.1")
         .send()
         .map(|r| r.status().is_success())
         .unwrap_or(false)
@@ -115,7 +125,7 @@ fn wait_for_healthy(timeout: Duration) -> Result<DiscoveryFile, String> {
 
 fn discovery_from_file(d: DiscoveryFile) -> DaemonDiscovery {
     DaemonDiscovery {
-        addr: d.addr,
+        addr: normalize_http_base(&d.addr),
         token: d.token,
     }
 }

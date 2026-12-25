@@ -40,15 +40,17 @@ harnix run --mock "Summarize this repository"
 ### Run Desktop
 
 ```bash
-# terminal A — persistent daemon (writes ~/.harnix/daemon.json)
+# terminal A — persistent daemon (writes ~/.harnix/daemon.json with addr + token)
 CGO_ENABLED=0 go build -o harnix ./cmd/harnix
 ./harnix daemon --addr 127.0.0.1:17432
+# token lives only in ~/.harnix/daemon.json (0o600) — not printed to stderr
 
 # terminal B — UI (browser or Tauri)
 cd desktop
 npm install
-VITE_HARNIX_ADDR=http://127.0.0.1:17432 VITE_HARNIX_TOKEN=<token-from-daemon> npm run dev
-# native shell: npm run tauri dev
+TOKEN=$(python3 -c "import json,os; print(json.load(open(os.path.expanduser('~/.harnix/daemon.json')))['token'])")
+VITE_HARNIX_ADDR=http://127.0.0.1:17432 VITE_HARNIX_TOKEN=$TOKEN npm run dev
+# native shell (auto-discovers daemon via Tauri ensure_daemon): npm run tauri dev
 ```
 
 Agents keep running inside the daemon when you close the window. Blocked (`ask`) tools pause cleanly until you Approve / Allow session / Deny in the UI.

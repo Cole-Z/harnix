@@ -30,7 +30,19 @@ function toolName(payload?: Record<string, unknown>): string {
 function toolArgs(payload?: Record<string, unknown>): Record<string, unknown> | undefined {
   if (!payload) return undefined
   const raw = payload.arguments ?? payload.args
-  if (raw && typeof raw === 'object') return raw as Record<string, unknown>
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>
+      }
+    } catch {
+      return { raw }
+    }
+  }
   return undefined
 }
 
@@ -78,8 +90,13 @@ export function buildTranscriptItems(events: StreamEvent[]): TranscriptItem[] {
     }
 
     if (PROSE_BREAK_TYPES.has(ev.type) && ev.type !== 'tool_start' && ev.type !== 'tool_end') {
-      if (ev.type === 'model_done' && textFromPayload(ev.payload)) {
-        proseBuf += textFromPayload(ev.payload)
+      // model_done often repeats the full message after streaming model_delta —
+      // only append when we have no streamed prose yet.
+      if (ev.type === 'model_done') {
+        const full = textFromPayload(ev.payload)
+        if (full && proseBuf.trim() === '') {
+          proseBuf += full
+        }
       }
       flushProse()
     }

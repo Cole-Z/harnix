@@ -385,7 +385,7 @@ func (c *MCPClient) httpCall(ctx context.Context, body []byte) (json.RawMessage,
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if sid := resp.Header.Get("Mcp-Session-Id"); sid != "" {
 		c.sessionID = sid
 	}

@@ -24,7 +24,7 @@ func diffCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			defer ms.Close()
+			defer func() { _ = ms.Close() }()
 			aID, err := resolveRunID(hs, args[0])
 			if err != nil {
 				return err

@@ -9,10 +9,12 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 
+	"github.com/Cole-Z/harnix/internal/auth"
 	"github.com/Cole-Z/harnix/internal/connect"
 	"github.com/Cole-Z/harnix/internal/harness"
 	"github.com/Cole-Z/harnix/internal/metrics"
@@ -20,6 +22,7 @@ import (
 	"github.com/Cole-Z/harnix/internal/secrets"
 	"github.com/Cole-Z/harnix/internal/tools"
 	"github.com/Cole-Z/harnix/internal/tui"
+	"github.com/Cole-Z/harnix/internal/voice"
 )
 
 func runCmd() *cobra.Command {
@@ -28,18 +31,17 @@ func runCmd() *cobra.Command {
 		modelName    string
 		resumeID     string
 		useMock      bool
+		useVoice     bool
+		voiceFile    string
 	)
 	cmd := &cobra.Command{
 		Use:   "run [prompt]",
-		Short: "Run an agent turn (TUI on TTY; --no-tui / --json for headless)",
+		Short: "Run an agent turn (TUI on TTY; --no-tui / --json for headless; --voice to dictate)",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			prompt := ""
 			if len(args) > 0 {
 				prompt = args[0]
-			}
-			if prompt == "" && resumeID == "" {
-				return fmt.Errorf("prompt required (or use --resume)")
 			}
 
 			cfg, err := loadConfigOrDefault()
@@ -59,8 +61,31 @@ func runCmd() *cobra.Command {
 				cfg.Model = modelName
 			}
 
+			if (useVoice || voiceFile != "") && prompt == "" && resumeID == "" {
+				sttKey := cfg.Voice.STTAPIKey
+				if sttKey == "" {
+					sttKey = cfg.Provider.APIKey
+				}
+				if sttKey == "" {
+					if r := auth.ResolveAPIKey("openai", "", ""); r.APIKey != "" {
+						sttKey = r.APIKey
+					}
+				}
+				ctxVoice, cancelVoice := context.WithTimeout(context.Background(), 5*time.Minute)
+				defer cancelVoice()
+				text, err := voice.Dictation(ctxVoice, cfg.Voice, sttKey, voiceFile, useMock || cfg.Voice.STTProvider == "mock", cmd.OutOrStdout(), cmd.InOrStdin())
+				if err != nil {
+					return exitErr(1, err)
+				}
+				prompt = text
+			}
+
+			if prompt == "" && resumeID == "" {
+				return fmt.Errorf("prompt required (or use --resume / --voice / --voice-file)")
+			}
+
 			if cfg.Provider.Name != "mock" && cfg.Provider.APIKey == "" {
-				return exitErr(harness.ExitConfig, fmt.Errorf("provider %s: missing API key — set env or harnix.yaml (or use --mock)", cfg.Provider.Name))
+				return exitErr(harness.ExitConfig, fmt.Errorf("provider %s: missing API key — set env, run harnix auth login, or use --mock", cfg.Provider.Name))
 			}
 
 			prov, err := provider.New(provider.Config{
@@ -95,6 +120,7 @@ func runCmd() *cobra.Command {
 				}
 			} else if useTUI {
 				ui = tui.New(cfg.Provider.Name, cfg.Model)
+				ui.VoiceEnabled = useVoice || voiceFile != "" || cfg.Voice.STTProvider != ""
 				listener = ui.Listener()
 			} else {
 				listener = func(ev harness.Event) {
@@ -177,6 +203,8 @@ func runCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&useMock, "mock", false, "force mock provider")
 	cmd.Flags().BoolVar(&noTUI, "no-tui", false, "disable TUI")
 	cmd.Flags().BoolVar(&yesFlag, "yes", false, "auto-approve tools with ask policy")
+	cmd.Flags().BoolVar(&useVoice, "voice", false, "dictate the prompt (record → STT → run)")
+	cmd.Flags().StringVar(&voiceFile, "voice-file", "", "transcribe an audio file as the prompt")
 	return cmd
 }
 
@@ -185,6 +213,6 @@ func indexMetrics(harnixDir string, hs *harness.Store, runID string) {
 	if err != nil {
 		return
 	}
-	defer ms.Close()
+	defer func() { _ = ms.Close() }()
 	_, _ = ms.IndexRun(hs, runID)
 }

@@ -37,7 +37,7 @@ func traceCmd() *cobra.Command {
 				return enc.Encode(map[string]any{"state": st, "events": evs, "corrupt_lines": len(corrupt)})
 			}
 			if len(corrupt) > 0 {
-				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %d corrupt event lines\n", len(corrupt))
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %d corrupt event lines\n", len(corrupt))
 			}
 			fmt.Print(metrics.FormatTrace(st, evs))
 			return nil

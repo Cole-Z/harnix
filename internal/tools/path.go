@@ -69,21 +69,24 @@ func resolveUnder(workDir, path string, allowMissing bool) (string, error) {
 	}
 
 	// If we evaluated a parent, rebuild the full path under the evaluated parent.
-	full := eval
-	if allowMissing && check != candidate {
+	var full string
+	switch {
+	case allowMissing && check != candidate:
 		relTail, relErr := filepath.Rel(check, candidate)
 		if relErr != nil {
 			return "", relErr
 		}
 		full = filepath.Clean(filepath.Join(eval, relTail))
-	} else if !allowMissing {
+	case !allowMissing:
 		full = eval
-	} else if _, err := os.Lstat(candidate); err == nil {
-		full = eval
-	} else {
-		full = candidate
-		if pe, err := filepath.EvalSymlinks(filepath.Dir(candidate)); err == nil {
-			full = filepath.Join(pe, filepath.Base(candidate))
+	default:
+		if _, err := os.Lstat(candidate); err == nil {
+			full = eval
+		} else {
+			full = candidate
+			if pe, err := filepath.EvalSymlinks(filepath.Dir(candidate)); err == nil {
+				full = filepath.Join(pe, filepath.Base(candidate))
+			}
 		}
 	}
 
@@ -102,8 +105,5 @@ func underRoot(root, target string) bool {
 		return false
 	}
 	sep := string(filepath.Separator)
-	if strings.HasPrefix(rel, ".."+sep) {
-		return false
-	}
-	return true
+	return !strings.HasPrefix(rel, ".."+sep)
 }

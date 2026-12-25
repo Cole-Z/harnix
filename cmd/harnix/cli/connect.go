@@ -60,7 +60,7 @@ func connectCmd() *cobra.Command {
 				if err := c.Connect(ctx); err != nil {
 					return err
 				}
-				defer c.Close()
+				defer func() { _ = c.Close() }()
 				printMCP(c)
 				if probe != "" {
 					hits := c.ToolSearch(probe)

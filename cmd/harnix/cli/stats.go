@@ -24,7 +24,7 @@ func statsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			defer ms.Close()
+			defer func() { _ = ms.Close() }()
 			if _, err := ms.IndexAll(hs); err != nil {
 				return err
 			}

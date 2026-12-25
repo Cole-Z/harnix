@@ -87,7 +87,7 @@ func TestMCPLazyToolSearch(t *testing.T) {
 	if err := client.Connect(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	if !client.IsLazy() {
 		t.Fatal("expected lazy mode with >8 tools")
 	}
@@ -112,7 +112,7 @@ func TestMCPEagerUnderThreshold(t *testing.T) {
 	if err := client.Connect(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	if client.IsLazy() {
 		t.Fatal("should not be lazy")
 	}

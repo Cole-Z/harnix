@@ -15,11 +15,11 @@
 One static binary. Deterministic budgets. Local metrics. MCP + CLI-agent + A2A bridges. Zero API keys required to demo.
 
 ```bash
+harnix auth login openai          # browser-assisted API key
+harnix auth login openrouter      # OAuth 2.0 PKCE (automatic key exchange)
 harnix run --mock "What is this repo?"
-harnix trace latest
-harnix replay latest
-harnix diff prev latest
-harnix stats
+harnix run --voice                # dictate → STT → run
+harnix trace latest && harnix replay latest
 ```
 
 ---
@@ -133,17 +133,54 @@ scoop install harnix
 | Command | Purpose |
 |---------|---------|
 | `harnix init` | Scaffold `harnix.yaml`, detect provider env vars |
-| `harnix run [prompt]` | Interactive TUI on TTY; `--no-tui` / `--json`; `--provider` `--model` `--resume` `--mock` `--yes` |
+| `harnix auth login\|status\|logout` | Vendor credentials (OAuth PKCE or browser-assisted API keys) |
+| `harnix run [prompt]` | TUI on TTY; `--voice` / `--voice-file`; `--no-tui` / `--json`; `--mock` `--yes` |
+| `harnix voice` | Record or `--voice-file` → print transcript |
 | `harnix trace <id\|latest\|prev>` | ASCII waterfall (latency, tokens, cost, backpressure) |
 | `harnix replay <id\|latest>` | Fold event log → reconstructed state |
 | `harnix diff <a\|prev> <b\|latest>` | Side-by-side run/model comparison |
 | `harnix stats` | Aggregates; `--export json\|csv\|otlp` |
 | `harnix connect` | Probe MCP / CLI-agent / A2A peers |
 | `harnix serve` | Serve a profile over MCP/ACP/A2A |
-| `harnix doctor` | ~1s health check |
+| `harnix doctor` | Health check (keys, auth store, recorder, STT) |
 
 **Run selectors:** `latest` = newest run, `prev` = second-newest.  
 Exit codes: **`0`** done · **`1`** fail · **`2`** config · **`3`** budget/loop.
+
+## Auth (`harnix auth`)
+
+Credentials live in `~/.config/harnix/auth.json` (`0o700` dir, `0o600` file, atomic rename).  
+Resolution order for `harnix run`: **env var → auth store → Google ADC** (when applicable).
+
+| Vendor | Login method | Notes |
+|--------|--------------|-------|
+| **OpenRouter** | OAuth 2.0 **PKCE** + localhost callback | Exchanges code for an API key automatically — no copy-paste |
+| **Google** | OAuth 2.0 **PKCE** (when `GOOGLE_OAUTH_CLIENT_ID` / `oauth:` in YAML is set); otherwise browser-assisted API key. Also detects Application Default Credentials under `~/.config/gcloud/` | Gemini still needs an API key or exchanged token |
+| **OpenAI** | Browser-assisted **API key** | Opens the API-keys console; no-echo paste |
+| **Anthropic** | Browser-assisted **API key** | Opens the console keys page; no-echo paste |
+| **xAI / Grok** | Browser-assisted **API key** | Opens the xAI console; stores `base_url=https://api.x.ai/v1` |
+| **Custom OIDC** | Generic OAuth2 PKCE (or device flow when `device_url` is set) | Configure under `oauth:` in `harnix.yaml` |
+
+```bash
+harnix auth login openrouter     # real PKCE
+harnix auth login openai         # browser + paste key
+harnix auth status               # secrets redacted
+harnix auth logout openai
+```
+
+## Voice dictation (`harnix run --voice`)
+
+Pure Go (`CGO_ENABLED=0`) — shells out to OS recorders, never links C audio libs.
+
+- **Recorder:** auto-detects `sox`/`rec`, `ffmpeg`, or `arecord` (Linux); `sox`/`ffmpeg` (macOS); `ffmpeg` (Windows). Stop with Enter. `--voice-file <path>` skips capture. `--mock` uses a fake recorder + mock STT.
+- **STT:** OpenAI Whisper / `gpt-4o-mini-transcribe`, any OpenAI-compatible `/audio/transcriptions` endpoint (`voice.stt_base_url`), or local `whisper.cpp` / `whisper` CLI (`voice.local_whisper_bin`).
+- **TUI:** press `v` or `ctrl+v` when idle for a push-to-talk indicator.
+
+```bash
+harnix run --voice --mock
+harnix run --voice-file ./note.wav
+harnix voice --mock
+```
 
 ## Configuration (`harnix.yaml`)
 
@@ -163,6 +200,19 @@ tools:
   allow: [read, search, shell, patch]
   ask: []
   deny: []
+voice:
+  stt_provider: openai          # openai | local | mock
+  stt_model: whisper-1          # or gpt-4o-mini-transcribe
+  # stt_base_url: https://api.openai.com/v1
+  # stt_api_key: ${OPENAI_API_KEY}
+  # local_whisper_bin: whisper-cli
+  recorder: auto                # auto | sox | ffmpeg | arecord | mock
+# oauth:                        # optional generic / Google PKCE clients
+#   - name: google
+#     auth_url: https://accounts.google.com/o/oauth2/v2/auth
+#     token_url: https://oauth2.googleapis.com/token
+#     client_id: ${GOOGLE_OAUTH_CLIENT_ID}
+#     scopes: ["https://www.googleapis.com/auth/cloud-platform"]
 ```
 
 `${ENV_VAR}` expansion is built in. OpenAI-compatible base URLs cover OpenAI, xAI, OpenRouter, Ollama, vLLM, LM Studio.

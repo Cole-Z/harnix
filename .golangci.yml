@@ -13,6 +13,14 @@ linters:
 linters-settings:
   misspell:
     locale: US
+  errcheck:
+    exclude-functions:
+      - fmt.Fprint
+      - fmt.Fprintf
+      - fmt.Fprintln
+      - fmt.Print
+      - fmt.Printf
+      - fmt.Println
 
 issues:
   exclude-use-default: false

@@ -32,7 +32,8 @@ func Execute() error {
 	rootCmd.PersistentFlags().BoolVar(&jsonOut, "json", false, "emit machine-readable JSON / NDJSON")
 	rootCmd.AddCommand(
 		initCmd(), runCmd(), traceCmd(), diffCmd(), statsCmd(),
-		replayCmd(), connectCmd(), serveCmd(), doctorCmd(), versionCmd(),
+		replayCmd(), connectCmd(), serveCmd(), doctorCmd(),
+		authCmd(), voiceCmd(), versionCmd(),
 	)
 	return rootCmd.Execute()
 }
@@ -42,7 +43,7 @@ func versionCmd() *cobra.Command {
 		Use:   "version",
 		Short: "Print version",
 		Run: func(cmd *cobra.Command, args []string) {
-			fmt.Fprintf(os.Stdout, "harnix %s\n", Version)
+			_, _ = fmt.Fprintf(os.Stdout, "harnix %s\n", Version)
 		},
 	}
 }

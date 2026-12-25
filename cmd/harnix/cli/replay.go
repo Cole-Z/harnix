@@ -35,7 +35,7 @@ func replayCmd() *cobra.Command {
 				})
 			}
 			if len(corrupt) > 0 {
-				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %d corrupt lines\n", len(corrupt))
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %d corrupt lines\n", len(corrupt))
 			}
 			fmt.Printf("replay %s  events=%d  folded_status=%s exit=%d\n\n", id, len(evs), folded.Status, folded.ExitCode)
 			for _, ev := range evs {

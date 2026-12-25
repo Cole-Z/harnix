@@ -52,7 +52,7 @@ func TestIndexDiffTraceStats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ms.Close()
+	defer func() { _ = ms.Close() }()
 	row, err := ms.IndexRun(hs, st.RunID)
 	if err != nil {
 		t.Fatal(err)

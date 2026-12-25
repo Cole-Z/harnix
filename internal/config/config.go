@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -24,10 +25,35 @@ type Config struct {
 	Routing  []RouteRule       `yaml:"routing,omitempty"`
 	Budgets  BudgetConfig      `yaml:"budgets"`
 	Tools    ToolPolicy        `yaml:"tools"`
+	Voice    VoiceConfig       `yaml:"voice,omitempty"`
+	OAuth    []OAuthProvider   `yaml:"oauth,omitempty"`
 	MCP      []MCPServerConfig `yaml:"mcp,omitempty"`
 	Peers    []PeerConfig      `yaml:"peers,omitempty"`
 	Agents   []AgentConfig     `yaml:"agents,omitempty"`
 	WorkDir  string            `yaml:"workdir,omitempty"`
+}
+
+// VoiceConfig configures dictation capture and speech-to-text.
+type VoiceConfig struct {
+	STTProvider     string `yaml:"stt_provider,omitempty"` // openai | local | mock
+	STTModel        string `yaml:"stt_model,omitempty"`    // whisper-1 | gpt-4o-mini-transcribe
+	STTBaseURL      string `yaml:"stt_base_url,omitempty"` // OpenAI-compatible STT endpoint
+	STTAPIKey       string `yaml:"stt_api_key,omitempty"`
+	LocalWhisperBin string `yaml:"local_whisper_bin,omitempty"`
+	Language        string `yaml:"language,omitempty"`
+	Recorder        string `yaml:"recorder,omitempty"` // auto | sox | ffmpeg | arecord | mock
+}
+
+// OAuthProvider describes a generic OAuth2 PKCE / device-flow IdP.
+type OAuthProvider struct {
+	Name         string   `yaml:"name"`
+	AuthURL      string   `yaml:"auth_url"`
+	TokenURL     string   `yaml:"token_url"`
+	ClientID     string   `yaml:"client_id"`
+	ClientSecret string   `yaml:"client_secret,omitempty"`
+	Scopes       []string `yaml:"scopes,omitempty"`
+	DeviceURL    string   `yaml:"device_url,omitempty"` // enables device flow when set
+	Audience     string   `yaml:"audience,omitempty"`
 }
 
 // ProviderConfig selects and configures a model provider driver.
@@ -102,6 +128,11 @@ func Default() *Config {
 			Ask:   []string{},
 			Deny:  []string{},
 		},
+		Voice: VoiceConfig{
+			STTProvider: "openai",
+			STTModel:    "whisper-1",
+			Recorder:    "auto",
+		},
 	}
 }
 
@@ -165,11 +196,23 @@ func (c *Config) Validate() error {
 func (c *Config) Write(path string) error {
 	cp := *c
 	cp.Provider.APIKey = secrets.MaskEnvPlaceholder(c.Provider.APIKey)
+	cp.Voice.STTAPIKey = secrets.MaskEnvPlaceholder(c.Voice.STTAPIKey)
+	for i := range cp.OAuth {
+		cp.OAuth[i].ClientSecret = secrets.MaskEnvPlaceholder(c.OAuth[i].ClientSecret)
+	}
 	data, err := yaml.Marshal(&cp)
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(".", ".harnix-cfg-*.tmp")
+	dir := filepath.Dir(path)
+	if dir == "" {
+		dir = "."
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	// Temp must live on the same volume as path (Windows cannot rename across drives).
+	tmp, err := os.CreateTemp(dir, ".harnix-cfg-*.tmp")
 	if err != nil {
 		return err
 	}

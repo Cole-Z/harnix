@@ -9,18 +9,28 @@ import (
 )
 
 func loadConfigOrDefault() (*config.Config, error) {
-	if _, err := os.Stat(cfgPath); err == nil {
-		return config.Load(cfgPath)
+	var cfg *config.Config
+	var err error
+	if _, statErr := os.Stat(cfgPath); statErr == nil {
+		cfg, err = config.Load(cfgPath)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		cfg = config.Default()
+		d := config.DetectProviderEnv()
+		cfg.Provider.Name = d.Name
+		cfg.Model = d.Model
+		cfg.Provider.BaseURL = d.BaseURL
+		if d.APIKeyEnv != "" {
+			cfg.Provider.APIKey = os.Getenv(d.APIKeyEnv)
+		}
+		if err := cfg.Validate(); err != nil {
+			return nil, err
+		}
 	}
-	cfg := config.Default()
-	d := config.DetectProviderEnv()
-	cfg.Provider.Name = d.Name
-	cfg.Model = d.Model
-	cfg.Provider.BaseURL = d.BaseURL
-	if d.APIKeyEnv != "" {
-		cfg.Provider.APIKey = os.Getenv(d.APIKeyEnv)
-	}
-	return cfg, cfg.Validate()
+	resolveProviderCredentials(cfg)
+	return cfg, nil
 }
 
 func workDirFrom(cfg *config.Config) string {

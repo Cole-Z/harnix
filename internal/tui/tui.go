@@ -20,23 +20,26 @@ var (
 )
 
 type Model struct {
-	runID      string
-	provider   string
-	modelName  string
-	status     string
-	lines      []string
-	streaming  bool
-	done       bool
-	exitCode   int
-	width      int
-	height     int
-	offset     int
-	events     chan harness.Event
-	step       int
-	tokens     int
-	cost       float64
-	started    time.Time
-	OnQuit     func()
+	runID         string
+	provider      string
+	modelName     string
+	status        string
+	lines         []string
+	streaming     bool
+	done          bool
+	exitCode      int
+	width         int
+	height        int
+	offset        int
+	events        chan harness.Event
+	step          int
+	tokens        int
+	cost          float64
+	started       time.Time
+	OnQuit        func()
+	VoiceEnabled  bool
+	PushToTalk    bool // visual indicator while user holds/toggles voice
+	OnVoiceToggle func()
 }
 
 func New(provider, model string) *Model {
@@ -89,6 +92,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.OnQuit()
 			}
 			return m, tea.Quit
+		case "ctrl+v", "v":
+			// Push-to-talk toggle when idle (between streams).
+			if m.VoiceEnabled && !m.streaming && !m.done {
+				m.PushToTalk = !m.PushToTalk
+				if m.PushToTalk {
+					m.add(okStyle.Render("🎙 push-to-talk — dictate then re-run with: harnix run --voice"))
+				} else {
+					m.add(dimStyle.Render("⏹ push-to-talk off"))
+				}
+				if m.OnVoiceToggle != nil {
+					m.OnVoiceToggle()
+				}
+			}
 		case "up", "k":
 			if m.offset > 0 {
 				m.offset--
@@ -240,6 +256,13 @@ func (m *Model) View() string {
 
 	elapsed := time.Since(m.started).Truncate(time.Second)
 	footer := fmt.Sprintf("step %d · tokens %d · $%.6f · %s · ctrl+c abort", m.step, m.tokens, m.cost, elapsed)
+	if m.VoiceEnabled {
+		if m.PushToTalk {
+			footer = "🎙 RECORDING · " + footer + " · v/ctrl+v toggle"
+		} else {
+			footer += " · v/ctrl+v voice"
+		}
+	}
 	if !m.done {
 		footer = "streaming… · " + footer
 	}

@@ -4,7 +4,6 @@ package sdk
 
 import (
 	"context"
-	"path/filepath"
 	"time"
 )
 
@@ -147,8 +146,4 @@ func (c Config) resolveWorkDir() string {
 		return c.WorkDir
 	}
 	return "."
-}
-
-func (c Config) harnixDir() string {
-	return filepath.Join(c.resolveWorkDir(), ".harnix")
 }

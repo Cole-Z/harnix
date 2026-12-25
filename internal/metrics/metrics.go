@@ -209,7 +209,7 @@ func (s *Store) Stats() ([]Row, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rs.Close()
+	defer func() { _ = rs.Close() }()
 	var out []Row
 	for rs.Next() {
 		var r Row
@@ -232,7 +232,7 @@ func (s *Store) ToolStats() ([]ToolStat, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rs.Close()
+	defer func() { _ = rs.Close() }()
 	var out []ToolStat
 	for rs.Next() {
 		var t ToolStat
@@ -328,7 +328,7 @@ func ExportCSV(path string, rows []Row) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	w := csv.NewWriter(f)
 	_ = w.Write([]string{"run_id", "provider", "model", "status", "steps", "input_tokens", "cached_tokens", "output_tokens", "reasoning_tokens", "ttft_ms", "latency_ms", "cost_usd", "raw_bytes", "context_bytes", "tool_errors"})
 	for _, r := range rows {

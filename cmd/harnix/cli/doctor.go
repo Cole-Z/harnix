@@ -12,8 +12,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/Cole-Z/harnix/internal/auth"
 	"github.com/Cole-Z/harnix/internal/config"
 	"github.com/Cole-Z/harnix/internal/connect"
+	"github.com/Cole-Z/harnix/internal/voice"
 )
 
 func doctorCmd() *cobra.Command {
@@ -103,6 +105,43 @@ func doctorCmd() *cobra.Command {
 			}
 			check("api keys", keyDetail, nil)
 
+			authPath, _ := auth.Path()
+			authList, authErr := auth.List()
+			authDetail := "store=" + authPath
+			if authErr == nil && len(authList) > 0 {
+				names := make([]string, 0, len(authList))
+				for _, c := range authList {
+					names = append(names, c.Provider+":"+c.Method)
+				}
+				authDetail += " saved=[" + strings.Join(names, ",") + "]"
+			} else {
+				authDetail += " (empty)"
+			}
+			if p, ok := auth.ADCPath(); ok {
+				authDetail += " adc=" + p
+			}
+			check("auth store", authDetail, nil)
+
+			recPref := "auto"
+			if cfg != nil && cfg.Voice.Recorder != "" {
+				recPref = cfg.Voice.Recorder
+			}
+			recDetail, recErr := voice.DoctorReport(recPref)
+			check("voice recorder", recDetail, recErr)
+
+			vcfg := config.VoiceConfig{STTProvider: "openai", STTModel: "whisper-1"}
+			if cfg != nil {
+				vcfg = cfg.Voice
+			}
+			sttDetail, sttErr := voice.STTDoctorReport(vcfg)
+			// STT key missing is advisory when mock is available.
+			if sttErr != nil && (vcfg.STTProvider == "mock" || useMockDoctor()) {
+				sttErr = nil
+				sttDetail += " (mock ok)"
+			}
+			check("voice stt", sttDetail, nil) // readiness info; don't fail doctor on missing STT key
+			_ = sttErr
+
 			if cfg != nil {
 				for _, m := range cfg.MCP {
 					ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
@@ -138,4 +177,8 @@ func doctorCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func useMockDoctor() bool {
+	return os.Getenv("HARNIX_VOICE_MOCK") == "1"
 }

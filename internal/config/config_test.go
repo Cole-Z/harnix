@@ -41,11 +41,11 @@ func TestValidateRejectsUnknownProvider(t *testing.T) {
 }
 
 func TestDetectProviderEnv(t *testing.T) {
-	os.Unsetenv("OPENAI_API_KEY")
-	os.Unsetenv("ANTHROPIC_API_KEY")
-	os.Unsetenv("GOOGLE_API_KEY")
-	os.Unsetenv("OPENROUTER_API_KEY")
-	os.Unsetenv("XAI_API_KEY")
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("GOOGLE_API_KEY", "")
+	t.Setenv("OPENROUTER_API_KEY", "")
+	t.Setenv("XAI_API_KEY", "")
 	d := DetectProviderEnv()
 	if d.Name != "mock" || d.Model != "mock-demo" {
 		t.Fatalf("expected mock fallback, got %+v", d)
@@ -55,7 +55,7 @@ func TestDetectProviderEnv(t *testing.T) {
 	if d.Name != "openai" || d.BaseURL != "https://openrouter.ai/api/v1" || d.Model == "gpt-4o-mini" {
 		t.Fatalf("openrouter misdetected: %+v", d)
 	}
-	os.Unsetenv("OPENROUTER_API_KEY")
+	t.Setenv("OPENROUTER_API_KEY", "")
 	t.Setenv("XAI_API_KEY", "xai")
 	d = DetectProviderEnv()
 	if d.BaseURL != "https://api.x.ai/v1" {

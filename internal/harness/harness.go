@@ -158,7 +158,7 @@ func (h *Harness) Run(ctx context.Context, prompt string) (*State, int) {
 		}
 		synthesizeDanglingToolResults(h.state)
 		h.emit(Event{Type: EventRunResume, Payload: map[string]any{"step": h.state.Step, "elapsed_wall_ms": h.state.ElapsedWallMs}})
-		prompt = st.Prompt
+		_ = prompt // resume continues from checkpoint messages; CLI prompt ignored
 	} else {
 		id := uuid.NewString()
 		trace := h.opts.TraceID

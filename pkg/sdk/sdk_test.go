@@ -1,30 +1,36 @@
-package sdk
+package sdk_test
 
 import (
 	"context"
 	"testing"
 
-	"github.com/Cole-Z/harnix/internal/config"
+	"github.com/Cole-Z/harnix/pkg/sdk"
 )
 
+// External package test ensures consumers can import pkg/sdk without internal/*.
 func TestSDKRunMock(t *testing.T) {
-	cfg := config.Default()
-	cfg.Provider.Name = "mock"
-	cfg.Model = "mock-demo"
-	cfg.Budgets.MaxSteps = 8
-	res, err := Run(context.Background(), "demo from sdk", Options{
-		WorkDir:  t.TempDir(),
-		Config:   cfg,
-		Provider: NewMockProvider(),
-		Model:    "mock-demo",
-	})
+	cfg := sdk.DefaultConfig()
+	cfg.WorkDir = t.TempDir()
+	cfg.AutoYes = true
+	res, err := sdk.Run(context.Background(), "demo from external sdk_test", cfg, sdk.WithProvider(sdk.NewMockProvider()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.ExitCode != 0 {
-		t.Fatalf("exit=%d status=%s err=%s", res.ExitCode, res.State.Status, res.State.LastError)
+		t.Fatalf("exit=%d status=%s err=%s", res.ExitCode, res.Status, res.LastError)
 	}
-	if res.State.RunID == "" {
+	if res.RunID == "" {
 		t.Fatal("missing run id")
 	}
+}
+
+func TestPublicTypesCompile(t *testing.T) {
+	var _ sdk.Config
+	var _ sdk.Event
+	var _ sdk.Result
+	var _ sdk.Provider
+	var _ sdk.Listener
+	var _ sdk.Message
+	var _ sdk.ToolSpec
+	var _ sdk.StreamEvent
 }

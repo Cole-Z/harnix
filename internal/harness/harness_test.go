@@ -57,7 +57,7 @@ func TestHappyPathMockRun(t *testing.T) {
 	if st.Step < 2 {
 		t.Fatalf("steps=%d", st.Step)
 	}
-	evs, err := h.Store().LoadEvents(st.RunID)
+	evs, _, err := h.Store().LoadEvents(st.RunID)
 	if err != nil || len(evs) < 3 {
 		t.Fatalf("events=%d err=%v", len(evs), err)
 	}

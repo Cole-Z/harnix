@@ -1,10 +1,14 @@
 # harnix
 
 [![CI](https://github.com/Cole-Z/harnix/actions/workflows/ci.yml/badge.svg)](https://github.com/Cole-Z/harnix/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.24+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![CGO](https://img.shields.io/badge/CGO-disabled-success)](https://github.com/Cole-Z/harnix)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)](https://github.com/Cole-Z/harnix)
+
+<p align="center">
+  <img src="docs/assets/hero-banner.svg" alt="harnix — minimal cross-platform AI agent harness" width="100%"/>
+</p>
 
 **Minimal, cross-platform, vendor-agnostic AI agent harness in pure Go.**
 
@@ -12,8 +16,9 @@ One static binary. Deterministic budgets. Local metrics. MCP + CLI-agent + A2A b
 
 ```bash
 harnix run --mock "What is this repo?"
-harnix trace <run-id>
-harnix diff <runA> <runB>
+harnix trace latest
+harnix replay latest
+harnix diff prev latest
 harnix stats
 ```
 
@@ -33,6 +38,10 @@ Most agent “frameworks” ship a kitchen sink. Harnix is the opposite: a **sma
 
 ## Architecture
 
+<p align="center">
+  <img src="docs/assets/architecture.svg" alt="harnix architecture diagram" width="100%"/>
+</p>
+
 ```mermaid
 flowchart LR
   CLI[harnix CLI / SDK] --> H[Harness state machine]
@@ -41,21 +50,15 @@ flowchart LR
   P --> ANT[anthropic]
   P --> GEM[google]
   P --> MOCK[mock]
-  H --> T[Tools kernel]
-  T --> SH[shell]
-  T --> RD[read]
-  T --> PT[patch]
-  T --> SE[search]
-  H --> POL[Policy / Budget / Loop]
-  H --> CK[Checkpoint events.jsonl + state.json]
+  H --> R[Unified tool router]
+  R --> T[shell / read / patch / search]
+  R --> MCP[MCP / CLI-agent / A2A]
+  H --> CK[events.jsonl + state.json]
   H --> M[metrics.db / OTLP]
-  CLI --> C[connect]
-  C --> MCP[MCP stdio/HTTP]
-  C --> CLIAG[CLI-agent JSONL]
-  C --> A2A[A2A/ACP JSON-RPC]
 ```
 
-**Loop:** `Model → Tool(s) → Policy/Budget → Checkpoint` until done, fail, or trip (exit `3`).
+**Loop:** `Model → Tool(s) → Policy/Budget → Checkpoint` until done, fail, or trip (exit `3`).  
+Runs are **event-sourced**: every step appends to `events.jsonl`; `harnix replay` folds Seq-ordered events back into state.
 
 ## 30-second zero-key quickstart
 
@@ -68,33 +71,37 @@ CGO_ENABLED=0 go build -o harnix ./cmd/harnix
 ./harnix init
 ./harnix doctor
 ./harnix run --mock --no-tui "Summarize this repository"
-./harnix trace "$(ls -1 .harnix/runs | head -1)"
+./harnix trace latest
+./harnix replay latest
 ./harnix run --mock --no-tui "Second pass for comparison"
-./harnix diff "$(ls -1 .harnix/runs | sed -n '2p')" "$(ls -1 .harnix/runs | sed -n '1p')"
+./harnix diff prev latest
 ./harnix stats
 ```
 
-### Sample output
+### Sample session
+
+<p align="center">
+  <img src="docs/assets/tui-demo.svg" alt="harnix mock demo session" width="100%"/>
+</p>
+
+> Tip: regenerate the terminal GIF with [VHS](https://github.com/charmbracelet/vhs):  
+> `vhs docs/assets/demo.tape` → `docs/assets/tui-demo.gif`
 
 ```
 $ harnix run --mock --no-tui "Summarize this repository"
 I'll search the workspace for relevant files.
 → search
 ✓ search
-Next I'll read the README.
-→ read
-✓ read
 Harnix is a minimal, cross-platform AI agent harness in pure Go. Demo complete.
 run=… status=done exit=0 cost=$0.000086
 
+$ harnix trace latest
+$ harnix replay latest
 $ harnix doctor
 ok    os/shell
-      platform=linux/amd64 shell=bash/sh go=go1.22.x cgo=0
 ok    workdir
 ok    config
 ok    api keys
-      none set (mock provider available)
-
 doctor finished in 12ms
 ```
 
@@ -126,14 +133,16 @@ scoop install harnix
 | Command | Purpose |
 |---------|---------|
 | `harnix init` | Scaffold `harnix.yaml`, detect provider env vars |
-| `harnix run [prompt]` | Interactive TUI on TTY; `--no-tui` / `--json`; `--provider` `--model` `--resume` `--mock` |
-| `harnix trace <id>` | ASCII waterfall (latency, tokens, cost, backpressure savings) |
-| `harnix diff <a> <b>` | Side-by-side run/model comparison |
+| `harnix run [prompt]` | Interactive TUI on TTY; `--no-tui` / `--json`; `--provider` `--model` `--resume` `--mock` `--yes` |
+| `harnix trace <id\|latest\|prev>` | ASCII waterfall (latency, tokens, cost, backpressure) |
+| `harnix replay <id\|latest>` | Fold event log → reconstructed state |
+| `harnix diff <a\|prev> <b\|latest>` | Side-by-side run/model comparison |
 | `harnix stats` | Aggregates; `--export json\|csv\|otlp` |
 | `harnix connect` | Probe MCP / CLI-agent / A2A peers |
 | `harnix serve` | Serve a profile over MCP/ACP/A2A |
 | `harnix doctor` | ~1s health check |
 
+**Run selectors:** `latest` = newest run, `prev` = second-newest.  
 Exit codes: **`0`** done · **`1`** fail · **`2`** config · **`3`** budget/loop.
 
 ## Configuration (`harnix.yaml`)
@@ -161,16 +170,20 @@ tools:
 ## Providers
 
 - **openai** — Chat Completions SSE; usage + cached/reasoning details when offered
-- **anthropic** — Messages SSE; prompt caching beta + thinking/reasoning deltas
-- **google** — Gemini `streamGenerateContent` SSE
+- **anthropic** — Messages SSE; prompt caching beta + coalesced tool results + thinking deltas
+- **google** — Gemini `streamGenerateContent` SSE (`x-goog-api-key` header)
 - **mock** — Deterministic multi-step demo script (no keys)
 
 ## Tools & safety
 
 - Kernel: `shell`, `read`, `patch`, `search`
+- Path safety: `EvalSymlinks` + workdir jail; `..foo` filenames allowed; `../` escapes blocked
 - Windows PowerShell guard rejects bash-isms (`&&`, heredocs, …)
-- Allow/ask/deny globs
+- Shell timeouts kill the **process tree**
+- Allow/ask/deny globs (`--yes` auto-approves ask)
+- Secret redaction on logs/errors (`sk-…`, `AIza…`, URL `key=` query params)
 - **Backpressure:** stdout/stderr >4 KiB → `.harnix/blobs/<sha256>` + head/tail preview
+- **Patch:** multi-hunk unified diffs + search/replace markers
 
 ## Connect
 
@@ -178,6 +191,7 @@ tools:
 - **CLI-agent** — wrap Claude Code / Codex / OpenCode / Pi over JSONL under the same budgets
 - **Subagent** — local stdio JSON handoff with inherited `trace_id`
 - **A2A/ACP** — JSON-RPC peer client + `harnix serve`
+- **Unified router** — built-in tools and remote peers share one policy/budget surface
 
 ## Metrics
 
@@ -187,9 +201,11 @@ Runs append to `.harnix/runs/<id>/events.jsonl` and checkpoint `state.json`.
 Normalized fields: `input_tokens`, `cached_tokens`, `output_tokens`, `reasoning_tokens`,
 `ttft_ms`, `latency_ms`, `cost_usd`, `raw_bytes` vs `context_bytes`, retries, tool errors.
 
-Optional OTLP/HTTP JSON exporter (`gen_ai.*` spans) when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+Optional OTLP/HTTP JSON exporter (`gen_ai.*` span trees) when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
 
 ## Embed (Go SDK)
+
+Public API lives in `pkg/sdk` — **no `internal/` imports required**.
 
 ```go
 package main
@@ -198,22 +214,17 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/Cole-Z/harnix/internal/config"
 	"github.com/Cole-Z/harnix/pkg/sdk"
 )
 
 func main() {
-	cfg := config.Default()
-	cfg.Provider.Name = "mock"
-	cfg.Model = "mock-demo"
-	res, err := sdk.Run(context.Background(), "hello", sdk.Options{
-		Config:   cfg,
-		Provider: sdk.NewMockProvider(),
-	})
+	cfg := sdk.DefaultConfig()
+	cfg.WorkDir = "."
+	res, err := sdk.Run(context.Background(), "hello", cfg, sdk.WithProvider(sdk.NewMockProvider()))
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(res.State.Status, res.ExitCode)
+	fmt.Println(res.Status, res.ExitCode)
 }
 ```
 
@@ -221,6 +232,7 @@ func main() {
 
 - Protocol: [`spec/protocol.md`](spec/protocol.md)
 - Examples: [`examples/`](examples/) — single-agent, multi-agent, headless CI, mock comparison
+- Visual assets: [`docs/assets/`](docs/assets/) — hero, architecture, TUI demo SVG, VHS tape
 
 ## License
 

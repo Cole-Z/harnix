@@ -3,17 +3,21 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 
-	"github.com/Cole-Z/harnix/internal/config"
+	"github.com/Cole-Z/harnix/internal/connect"
 	"github.com/Cole-Z/harnix/internal/harness"
 	"github.com/Cole-Z/harnix/internal/metrics"
 	"github.com/Cole-Z/harnix/internal/provider"
+	"github.com/Cole-Z/harnix/internal/secrets"
 	"github.com/Cole-Z/harnix/internal/tools"
 	"github.com/Cole-Z/harnix/internal/tui"
 )
@@ -40,8 +44,7 @@ func runCmd() *cobra.Command {
 
 			cfg, err := loadConfigOrDefault()
 			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(harness.ExitConfig)
+				return exitErr(harness.ExitConfig, err)
 			}
 			if useMock {
 				cfg.Provider.Name = "mock"
@@ -56,23 +59,29 @@ func runCmd() *cobra.Command {
 				cfg.Model = modelName
 			}
 
-			prov, err := provider.New(provider.Config{
-				Name:    cfg.Provider.Name,
-				BaseURL: cfg.Provider.BaseURL,
-				APIKey:  cfg.Provider.APIKey,
-				Model:   cfg.Model,
-			})
-			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(harness.ExitConfig)
+			if cfg.Provider.Name != "mock" && cfg.Provider.APIKey == "" {
+				return exitErr(harness.ExitConfig, fmt.Errorf("provider %s: missing API key — set env or harnix.yaml (or use --mock)", cfg.Provider.Name))
 			}
 
-			wd, _ := os.Getwd()
-			if cfg.WorkDir != "" {
-				wd = cfg.WorkDir
+			prov, err := provider.New(provider.Config{
+				Name: cfg.Provider.Name, BaseURL: cfg.Provider.BaseURL,
+				APIKey: cfg.Provider.APIKey, Model: cfg.Model,
+			})
+			if err != nil {
+				return exitErr(harness.ExitConfig, err)
 			}
-			harnixDir := filepath.Join(wd, ".harnix")
+
+			wd := workDirFrom(cfg)
+			harnixDir := harnixDirFrom(cfg)
 			reg := tools.NewRegistry(wd, filepath.Join(harnixDir, "blobs"), cfg.Tools)
+			reg.AutoYes = yesFlag
+			if !yesFlag && isatty.IsTerminal(os.Stdin.Fd()) {
+				reg.Ask = tools.DefaultTTYAsk
+			}
+
+			router := connect.NewToolRouter(cfg)
+			_ = router.ConnectAll(context.Background())
+			defer router.Close()
 
 			useJSON := jsonOut
 			useTUI := !noTUI && !useJSON && isatty.IsTerminal(os.Stdout.Fd())
@@ -82,7 +91,7 @@ func runCmd() *cobra.Command {
 			if useJSON {
 				listener = func(ev harness.Event) {
 					b, _ := json.Marshal(ev)
-					fmt.Println(string(b))
+					fmt.Println(secrets.Redact(string(b)))
 				}
 			} else if useTUI {
 				ui = tui.New(cfg.Provider.Name, cfg.Model)
@@ -97,34 +106,38 @@ func runCmd() *cobra.Command {
 					case harness.EventToolStart:
 						fmt.Fprintf(os.Stderr, "\n→ %v\n", ev.Payload["name"])
 					case harness.EventToolEnd:
-						fmt.Fprintf(os.Stderr, "✓ %v\n", ev.Payload["name"])
+						if errStr, _ := ev.Payload["error"].(string); errStr != "" {
+							fmt.Fprintf(os.Stderr, "✗ %v: %s\n", ev.Payload["name"], errStr)
+						} else {
+							fmt.Fprintf(os.Stderr, "✓ %v\n", ev.Payload["name"])
+						}
+					case harness.EventBudgetTrip:
+						fmt.Fprintf(os.Stderr, "\n! budget tripped: %v\n", ev.Payload["reason"])
 					case harness.EventRunEnd:
+						if errStr, _ := ev.Payload["error"].(string); errStr != "" {
+							fmt.Fprintf(os.Stderr, "\nerror: %s\n", errStr)
+						}
 						fmt.Fprintln(os.Stderr)
 					}
 				}
 			}
 
 			h, err := harness.New(harness.Options{
-				WorkDir:   wd,
-				HarnixDir: harnixDir,
-				Config:    cfg,
-				Provider:  prov,
-				Model:     cfg.Model,
-				Tools:     reg,
-				Listener:  listener,
-				ResumeID:  resumeID,
+				WorkDir: wd, HarnixDir: harnixDir, Config: cfg, Provider: prov,
+				Model: cfg.Model, Tools: reg, External: router, Listener: listener, ResumeID: resumeID,
 			})
 			if err != nil {
 				return err
 			}
 
-			ctx := context.Background()
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
 			type result struct {
 				st   *harness.State
 				code int
 			}
 			done := make(chan result, 1)
-
 			go func() {
 				st, code := h.Run(ctx, prompt)
 				if ui != nil {
@@ -134,42 +147,37 @@ func runCmd() *cobra.Command {
 			}()
 
 			if useTUI && ui != nil {
+				ui.OnQuit = func() { stop() }
 				if _, err := tui.RunProgram(ui); err != nil {
 					fmt.Fprintln(os.Stderr, err)
 				}
 			}
 
 			r := <-done
-			if !useJSON && !useTUI {
+			if !useJSON && !useTUI && r.st != nil {
 				fmt.Fprintf(os.Stderr, "run=%s status=%s exit=%d cost=$%.6f\n",
 					r.st.RunID, r.st.Status, r.code, r.st.TotalCost)
 			}
-			indexMetrics(harnixDir, h.Store(), r.st.RunID)
-			os.Exit(r.code)
+			if r.st != nil {
+				indexMetrics(harnixDir, h.Store(), r.st.RunID)
+			}
+			if r.code != 0 {
+				var msg error
+				if r.st != nil && r.st.LastError != "" {
+					msg = errors.New(r.st.LastError)
+				}
+				return exitErr(r.code, msg)
+			}
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&providerName, "provider", "", "override provider (openai|anthropic|google|mock)")
+	cmd.Flags().StringVar(&providerName, "provider", "", "override provider")
 	cmd.Flags().StringVar(&modelName, "model", "", "override model")
 	cmd.Flags().StringVar(&resumeID, "resume", "", "resume run id")
-	cmd.Flags().BoolVar(&useMock, "mock", false, "force mock provider (zero API keys)")
+	cmd.Flags().BoolVar(&useMock, "mock", false, "force mock provider")
 	cmd.Flags().BoolVar(&noTUI, "no-tui", false, "disable TUI")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit NDJSON events")
+	cmd.Flags().BoolVar(&yesFlag, "yes", false, "auto-approve tools with ask policy")
 	return cmd
-}
-
-func loadConfigOrDefault() (*config.Config, error) {
-	if _, err := os.Stat(cfgPath); err == nil {
-		return config.Load(cfgPath)
-	}
-	cfg := config.Default()
-	name, env, model := config.DetectProviderEnv()
-	cfg.Provider.Name = name
-	cfg.Model = model
-	if env != "" {
-		cfg.Provider.APIKey = os.Getenv(env)
-	}
-	return cfg, cfg.Validate()
 }
 
 func indexMetrics(harnixDir string, hs *harness.Store, runID string) {

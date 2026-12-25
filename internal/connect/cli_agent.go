@@ -11,25 +11,21 @@ import (
 	"time"
 )
 
-// CLIAgent wraps an external agent CLI (Claude Code, Codex, OpenCode, Pi)
-// over stdio/JSONL under the same budget/policy/metrics contract.
 type CLIAgent struct {
 	Name    string
 	Command []string
 	Env     []string
 }
 
-// CLIAgentEvent is a normalized event from a CLI agent JSONL stream.
 type CLIAgentEvent struct {
-	Type    string          `json:"type"`
-	Text    string          `json:"text,omitempty"`
-	Tool    string          `json:"tool,omitempty"`
-	Usage   map[string]any  `json:"usage,omitempty"`
-	Error   string          `json:"error,omitempty"`
-	Raw     json.RawMessage `json:"-"`
+	Type  string         `json:"type"`
+	Text  string         `json:"text,omitempty"`
+	Tool  string         `json:"tool,omitempty"`
+	Usage map[string]any `json:"usage,omitempty"`
+	Error string         `json:"error,omitempty"`
+	Raw   json.RawMessage `json:"-"`
 }
 
-// CLIAgentResult is the aggregated outcome of a CLI-agent invocation.
 type CLIAgentResult struct {
 	Output   string
 	Events   []CLIAgentEvent
@@ -38,13 +34,10 @@ type CLIAgentResult struct {
 	Error    string
 }
 
-// NewCLIAgent constructs a CLI-agent driver.
 func NewCLIAgent(name string, command []string) *CLIAgent {
 	return &CLIAgent{Name: name, Command: command}
 }
 
-// Run executes the CLI agent with a prompt on stdin and parses JSONL stdout.
-// Non-JSON lines are treated as plain text deltas.
 func (a *CLIAgent) Run(ctx context.Context, prompt string, extraArgs ...string) (*CLIAgentResult, error) {
 	if len(a.Command) == 0 {
 		return nil, fmt.Errorf("cli-agent %s: empty command", a.Name)
@@ -71,10 +64,16 @@ func (a *CLIAgent) Run(ctx context.Context, prompt string, extraArgs ...string) 
 	_, _ = io.WriteString(stdin, prompt)
 	_ = stdin.Close()
 
+	errCh := make(chan []byte, 1)
+	go func() {
+		b, _ := io.ReadAll(io.LimitReader(stderr, 1<<20))
+		errCh <- b
+	}()
+
 	res := &CLIAgentResult{}
 	var out strings.Builder
 	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	scanner.Buffer(make([]byte, 0, 64*1024), 2<<20)
 	for scanner.Scan() {
 		line := scanner.Text()
 		ev := parseCLILine(line)
@@ -89,7 +88,7 @@ func (a *CLIAgent) Run(ctx context.Context, prompt string, extraArgs ...string) 
 			res.Error = ev.Error
 		}
 	}
-	errBuf, _ := io.ReadAll(io.LimitReader(stderr, 64*1024))
+	errBuf := <-errCh
 	waitErr := cmd.Wait()
 	res.Latency = time.Since(start)
 	res.Output = out.String()
@@ -132,8 +131,6 @@ func parseCLILine(line string) CLIAgentEvent {
 		ev.Text = c
 	}
 	if t, ok := m["tool"].(string); ok {
-		ev.Tool = t
-	} else if t, ok := m["name"].(string); ok && ev.Type == "tool" {
 		ev.Tool = t
 	}
 	if u, ok := m["usage"].(map[string]any); ok {

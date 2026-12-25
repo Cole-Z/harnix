@@ -2,12 +2,9 @@ package cli
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 
 	"github.com/spf13/cobra"
 
-	"github.com/Cole-Z/harnix/internal/harness"
 	"github.com/Cole-Z/harnix/internal/metrics"
 )
 
@@ -18,13 +15,12 @@ func statsCmd() *cobra.Command {
 		Use:   "stats",
 		Short: "Aggregate breakdown by provider/model/tool",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			wd, _ := os.Getwd()
-			harnixDir := filepath.Join(wd, ".harnix")
-			hs, err := harness.NewStore(harnixDir)
+			cfg, _ := loadConfigOrDefault()
+			hs, err := openStore(cfg)
 			if err != nil {
 				return err
 			}
-			ms, err := metrics.Open(harnixDir)
+			ms, err := metrics.Open(harnixDirFrom(cfg))
 			if err != nil {
 				return err
 			}
@@ -36,13 +32,16 @@ func statsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			tools, err := ms.ToolStats()
+			toolRows, err := ms.ToolStats()
 			if err != nil {
 				return err
 			}
 			switch export {
 			case "":
-				fmt.Print(metrics.FormatStats(rows, tools))
+				if jsonOut {
+					return metrics.ExportJSONWriter(cmd.OutOrStdout(), rows)
+				}
+				fmt.Print(metrics.FormatStats(rows, toolRows))
 			case "json":
 				path := outPath
 				if path == "" {
@@ -62,7 +61,7 @@ func statsCmd() *cobra.Command {
 				}
 				fmt.Println(path)
 			case "otlp":
-				if err := metrics.ExportOTLP(cmd.Context(), "", rows); err != nil {
+				if err := metrics.ExportOTLP(cmd.Context(), "", hs, rows); err != nil {
 					return err
 				}
 				fmt.Println("otlp export ok")

@@ -1,88 +1,154 @@
-// Package sdk is a compact Go embedding API for harnix.
+// Package sdk is a compact public Go embedding API for harnix.
+// It does not expose internal/* types to external consumers.
 package sdk
 
 import (
 	"context"
 	"path/filepath"
-
-	"github.com/Cole-Z/harnix/internal/config"
-	"github.com/Cole-Z/harnix/internal/harness"
-	"github.com/Cole-Z/harnix/internal/provider"
-	"github.com/Cole-Z/harnix/internal/tools"
+	"time"
 )
 
-// Options configures an embedded harness run.
-type Options struct {
-	WorkDir  string
-	Config   *config.Config
-	Provider provider.Provider
-	Model    string
-	Listener harness.Listener
-	System   string
-	ResumeID string
+// Config is the public embedding configuration.
+type Config struct {
+	Provider  string
+	BaseURL   string
+	APIKey    string
+	Model     string
+	WorkDir   string
+	MaxSteps  int
+	MaxTokens int
+	MaxCostUSD float64
+	MaxWallSecs int
+	System    string
+	AutoYes   bool
+	ResumeID  string
+	TraceID   string
+}
+
+// Usage is normalized token accounting.
+type Usage struct {
+	InputTokens         int
+	CachedTokens        int
+	CacheCreationTokens int
+	OutputTokens        int
+	ReasoningTokens     int
+}
+
+// Event is a public run event.
+type Event struct {
+	TS       time.Time
+	Type     string
+	RunID    string
 	TraceID  string
+	Step     int
+	Seq      int64
+	Payload  map[string]any
 }
 
 // Result is the outcome of an embedded run.
 type Result struct {
-	State    *harness.State
-	ExitCode int
+	RunID        string
+	TraceID      string
+	Status       string
+	ExitCode     int
+	Steps        int
+	CostUSD      float64
+	CostEstimated bool
+	Usage        Usage
+	LastError    string
+	ToolErrors   int
+	Retries      int
 }
 
-// Run executes a prompt with the given options.
-func Run(ctx context.Context, prompt string, opts Options) (*Result, error) {
-	cfg := opts.Config
-	if cfg == nil {
-		cfg = config.Default()
-		cfg.Provider.Name = "mock"
-		cfg.Model = "mock-demo"
-	}
-	prov := opts.Provider
-	if prov == nil {
-		var err error
-		prov, err = provider.New(provider.Config{
-			Name:    cfg.Provider.Name,
-			BaseURL: cfg.Provider.BaseURL,
-			APIKey:  cfg.Provider.APIKey,
-			Model:   first(opts.Model, cfg.Model),
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-	wd := opts.WorkDir
-	if wd == "" {
-		wd = "."
-	}
-	harnixDir := filepath.Join(wd, ".harnix")
-	reg := tools.NewRegistry(wd, filepath.Join(harnixDir, "blobs"), cfg.Tools)
-	h, err := harness.New(harness.Options{
-		WorkDir:   wd,
-		HarnixDir: harnixDir,
-		Config:    cfg,
-		Provider:  prov,
-		Model:     first(opts.Model, cfg.Model),
-		Tools:     reg,
-		Listener:  opts.Listener,
-		System:    opts.System,
-		ResumeID:  opts.ResumeID,
-		TraceID:   opts.TraceID,
-	})
-	if err != nil {
-		return nil, err
-	}
-	st, code := h.Run(ctx, prompt)
-	return &Result{State: st, ExitCode: code}, nil
+// Listener receives live events.
+type Listener func(Event)
+
+// Provider is an optional custom model backend. When nil, Config.Provider is used.
+type Provider interface {
+	Name() string
+	Chat(ctx context.Context, model string, messages []Message, tools []ToolSpec) (<-chan StreamEvent, error)
 }
 
-// NewMockProvider returns the deterministic demo provider.
-func NewMockProvider() provider.Provider {
-	return provider.NewMock(provider.Config{Name: "mock", Model: "mock-demo"})
+// Message is a public chat message.
+type Message struct {
+	Role       string
+	Content    string
+	ToolCalls  []ToolCall
+	ToolCallID string
+	Name       string
 }
 
-func first(a, b string) string {
-	if a != "" {
-		return a
+// ToolCall is a public tool invocation.
+type ToolCall struct {
+	ID        string
+	Name      string
+	Arguments string
+}
+
+// ToolSpec describes a tool schema.
+type ToolSpec struct {
+	Name        string
+	Description string
+	Parameters  map[string]any
+}
+
+// StreamEvent is a public streaming unit.
+type StreamEvent struct {
+	Type         string
+	Text         string
+	ToolCall     *ToolCall
+	Usage        *Usage
+	Error        string
+	FinishReason string
+}
+
+// DefaultConfig returns a mock-ready starter config.
+func DefaultConfig() Config {
+	return Config{
+		Provider:    "mock",
+		Model:       "mock-demo",
+		MaxSteps:    32,
+		MaxTokens:   128000,
+		MaxCostUSD:  1.0,
+		MaxWallSecs: 600,
 	}
-	return b
+}
+
+// Run executes a prompt with the public SDK (implementation in run_internal.go).
+func Run(ctx context.Context, prompt string, cfg Config, opts ...Option) (*Result, error) {
+	o := options{}
+	for _, fn := range opts {
+		fn(&o)
+	}
+	return runInternal(ctx, prompt, cfg, o)
+}
+
+// Option configures a Run.
+type Option func(*options)
+
+type options struct {
+	listener Listener
+	provider Provider
+}
+
+// WithListener attaches a live event listener.
+func WithListener(l Listener) Option {
+	return func(o *options) { o.listener = l }
+}
+
+// WithProvider injects a custom provider.
+func WithProvider(p Provider) Option {
+	return func(o *options) { o.provider = p }
+}
+
+// WorkDir resolves the effective work directory.
+func (c Config) resolveWorkDir() string {
+	if c.WorkDir != "" {
+		return c.WorkDir
+	}
+	return "."
+}
+
+func (c Config) harnixDir() string {
+	return filepath.Join(c.resolveWorkDir(), ".harnix")
 }

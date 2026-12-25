@@ -10,6 +10,9 @@ import (
 
 	"github.com/Cole-Z/harnix/internal/config"
 	"github.com/Cole-Z/harnix/internal/connect"
+	"github.com/Cole-Z/harnix/internal/harness"
+	"github.com/Cole-Z/harnix/internal/provider"
+	"github.com/Cole-Z/harnix/internal/tools"
 )
 
 func connectCmd() *cobra.Command {
@@ -28,28 +31,27 @@ func connectCmd() *cobra.Command {
 			defer cancel()
 			switch kind {
 			case "mcp":
+				transport := "stdio"
+				if url != "" {
+					transport = "http"
+				}
 				if len(command) == 0 && url == "" {
-					// try config
 					if cfg, err := config.Load(cfgPath); err == nil && len(cfg.MCP) > 0 {
 						m := cfg.MCP[0]
 						name = m.Name
 						command = m.Command
 						url = m.URL
-						if m.Transport == "http" {
-							c := connect.NewMCPClient(name, "http", nil, url)
-							if err := c.Connect(ctx); err != nil {
-								return err
+						transport = m.Transport
+						if transport == "" {
+							if url != "" {
+								transport = "http"
+							} else {
+								transport = "stdio"
 							}
-							defer c.Close()
-							printMCP(c)
-							return nil
 						}
+					} else {
+						return fmt.Errorf("provide --command or --url for mcp (or configure harnix.yaml)")
 					}
-					return fmt.Errorf("provide --command or --url for mcp")
-				}
-				transport := "stdio"
-				if url != "" {
-					transport = "http"
 				}
 				if name == "" {
 					name = "mcp"
@@ -66,6 +68,13 @@ func connectCmd() *cobra.Command {
 					for _, h := range hits {
 						fmt.Printf("  - %s: %s\n", h.Name, h.Description)
 					}
+					_ = c.ActivateTools(func() []string {
+						var n []string
+						for _, h := range hits {
+							n = append(n, h.Name)
+						}
+						return n
+					}())
 				}
 			case "cli", "cli-agent":
 				if len(command) == 0 {
@@ -122,7 +131,7 @@ func printMCP(c *connect.MCPClient) {
 		fmt.Printf("  - %s\n", t.Name)
 	}
 	if c.IsLazy() {
-		fmt.Println("(lazy: model sees tool_search until schemas are resolved)")
+		fmt.Println("(lazy: model sees tool_search until schemas are activated)")
 	}
 }
 
@@ -130,25 +139,55 @@ func serveCmd() *cobra.Command {
 	var (
 		addr    string
 		profile string
+		useMock bool
 	)
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Serve a harnix profile over MCP/ACP/A2A JSON-RPC",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if profile == "" {
-				profile = "default"
-				if _, err := os.Stat(cfgPath); err == nil {
-					if cfg, err := config.Load(cfgPath); err == nil {
-						profile = cfg.Provider.Name + "/" + cfg.Model
-					}
-				}
+			cfg, err := loadConfigOrDefault()
+			if err != nil {
+				return err
 			}
-			srv := connect.NewServer(addr, profile, nil)
+			if useMock {
+				cfg.Provider.Name = "mock"
+				cfg.Model = "mock-demo"
+			}
+			if profile == "" {
+				profile = cfg.Provider.Name + "/" + cfg.Model
+			}
+			runFn := func(ctx context.Context, task string, meta map[string]any) (any, error) {
+				_ = meta
+				prov, err := provider.New(provider.Config{
+					Name: cfg.Provider.Name, BaseURL: cfg.Provider.BaseURL,
+					APIKey: cfg.Provider.APIKey, Model: cfg.Model,
+				})
+				if err != nil {
+					return nil, err
+				}
+				wd := workDirFrom(cfg)
+				reg := tools.NewRegistry(wd, harnixDirFrom(cfg)+"/blobs", cfg.Tools)
+				reg.AutoYes = true
+				h, err := harness.New(harness.Options{
+					WorkDir: wd, HarnixDir: harnixDirFrom(cfg), Config: cfg,
+					Provider: prov, Model: cfg.Model, Tools: reg,
+				})
+				if err != nil {
+					return nil, err
+				}
+				st, code := h.Run(ctx, task)
+				return map[string]any{
+					"ok": code == 0, "run_id": st.RunID, "status": st.Status,
+					"exit_code": code, "cost_usd": st.TotalCost,
+				}, nil
+			}
+			srv := connect.NewServer(addr, profile, runFn)
 			fmt.Fprintf(os.Stderr, "harnix serve profile=%s addr=%s\n", profile, addr)
 			return srv.Start(cmd.Context())
 		},
 	}
 	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:7420", "listen address")
 	cmd.Flags().StringVar(&profile, "profile", "", "profile name")
+	cmd.Flags().BoolVar(&useMock, "mock", false, "serve with mock provider")
 	return cmd
 }

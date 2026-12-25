@@ -43,6 +43,13 @@ func (r *Registry) Search(ctx context.Context, query, root string) (Result, erro
 			}
 			return nil
 		}
+		// Skip symlinks that escape workdir.
+		if d.Type()&os.ModeSymlink != 0 {
+			resolved, err := filepath.EvalSymlinks(path)
+			if err != nil || !underRoot(mustAbs(r.WorkDir), resolved) {
+				return nil
+			}
+		}
 		info, err := d.Info()
 		if err != nil || info.Size() > 1<<20 {
 			return nil
@@ -51,7 +58,6 @@ func (r *Registry) Search(ctx context.Context, query, root string) (Result, erro
 		if err != nil {
 			return nil
 		}
-		// Skip obvious binaries.
 		if strings.ContainsRune(string(data[:min(512, len(data))]), 0) {
 			return nil
 		}
@@ -68,7 +74,6 @@ func (r *Registry) Search(ctx context.Context, query, root string) (Result, erro
 		return nil
 	})
 	if err != nil && err.Error() != "max matches" && err != context.Canceled {
-		// continue with partial
 		if !strings.Contains(err.Error(), "max matches") {
 			return Result{Error: err.Error()}, err
 		}
@@ -92,4 +97,15 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func mustAbs(p string) string {
+	a, err := filepath.Abs(p)
+	if err != nil {
+		return p
+	}
+	if e, err := filepath.EvalSymlinks(a); err == nil {
+		return e
+	}
+	return a
 }

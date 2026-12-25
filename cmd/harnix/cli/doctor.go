@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -22,25 +23,42 @@ func doctorCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			ok := true
+			type row struct {
+				Name   string `json:"name"`
+				OK     bool   `json:"ok"`
+				Detail string `json:"detail,omitempty"`
+				Error  string `json:"error,omitempty"`
+			}
+			var rows []row
 			check := func(name, detail string, err error) {
+				r := row{Name: name, OK: err == nil, Detail: detail}
 				if err != nil {
-					fmt.Printf("FAIL  %s: %v\n", name, err)
+					r.Error = err.Error()
 					ok = false
+					if !jsonOut {
+						fmt.Printf("FAIL  %s: %v\n", name, err)
+					}
+					rows = append(rows, r)
 					return
 				}
-				fmt.Printf("ok    %s\n", name)
-				if detail != "" {
-					fmt.Printf("      %s\n", detail)
+				if !jsonOut {
+					fmt.Printf("ok    %s\n", name)
+					if detail != "" {
+						fmt.Printf("      %s\n", detail)
+					}
 				}
+				rows = append(rows, r)
 			}
 
 			shell := "bash/sh"
 			var shellErr error
 			if runtime.GOOS == "windows" {
 				shell = "powershell/cmd"
-				if _, err := exec.LookPath("powershell"); err != nil {
-					if _, err2 := exec.LookPath("cmd"); err2 != nil {
-						shellErr = fmt.Errorf("no powershell or cmd")
+				if _, err := exec.LookPath("pwsh"); err != nil {
+					if _, err2 := exec.LookPath("powershell"); err2 != nil {
+						if _, err3 := exec.LookPath("cmd"); err3 != nil {
+							shellErr = fmt.Errorf("no pwsh/powershell/cmd")
+						}
 					}
 				}
 			} else if _, err := exec.LookPath("bash"); err != nil {
@@ -59,11 +77,12 @@ func doctorCmd() *cobra.Command {
 			var cfgDetail string
 			var cfgErr error
 			if _, err := os.Stat(cfgPath); err != nil {
-				name, _, model := config.DetectProviderEnv()
-				cfgDetail = fmt.Sprintf("no %s (would use provider=%s model=%s)", cfgPath, name, model)
+				d := config.DetectProviderEnv()
+				cfgDetail = fmt.Sprintf("no %s (would use provider=%s model=%s)", cfgPath, d.Name, d.Model)
 				cfg = config.Default()
-				cfg.Provider.Name = name
-				cfg.Model = model
+				cfg.Provider.Name = d.Name
+				cfg.Model = d.Model
+				cfg.Provider.BaseURL = d.BaseURL
 			} else {
 				cfg, cfgErr = config.Load(cfgPath)
 				if cfg != nil {
@@ -88,6 +107,9 @@ func doctorCmd() *cobra.Command {
 				for _, m := range cfg.MCP {
 					ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
 					c := connect.NewMCPClient(m.Name, m.Transport, m.Command, m.URL)
+					for k, v := range m.Env {
+						c.Env = append(c.Env, k+"="+v)
+					}
 					err := c.Connect(ctx)
 					detail := ""
 					if err == nil {
@@ -105,10 +127,13 @@ func doctorCmd() *cobra.Command {
 				}
 			}
 
-			elapsed := time.Since(start)
-			fmt.Printf("\ndoctor finished in %dms\n", elapsed.Milliseconds())
+			if jsonOut {
+				_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": ok, "checks": rows, "ms": time.Since(start).Milliseconds()})
+			} else {
+				fmt.Printf("\ndoctor finished in %dms\n", time.Since(start).Milliseconds())
+			}
 			if !ok {
-				os.Exit(1)
+				return exitErr(1, nil)
 			}
 			return nil
 		},

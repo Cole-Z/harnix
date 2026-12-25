@@ -9,14 +9,14 @@ import (
 )
 
 var (
-	cfgPath  string
-	jsonOut  bool
-	noTUI    bool
+	cfgPath string
+	jsonOut bool
+	noTUI   bool
+	yesFlag bool
 	// Version is set by goreleaser ldflags.
 	Version = "0.1.0"
 )
 
-// rootCmd is the top-level command.
 var rootCmd = &cobra.Command{
 	Use:   "harnix",
 	Short: "Minimal, cross-platform, vendor-agnostic AI agent harness",
@@ -29,12 +29,12 @@ budgets, tool policy, local metrics, and multi-agent bridges (MCP / CLI-agents /
 // Execute runs the CLI.
 func Execute() error {
 	rootCmd.PersistentFlags().StringVar(&cfgPath, "config", "harnix.yaml", "path to harnix.yaml")
-	rootCmd.AddCommand(initCmd(), runCmd(), traceCmd(), diffCmd(), statsCmd(), connectCmd(), serveCmd(), doctorCmd(), versionCmd())
-	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return err
-	}
-	return nil
+	rootCmd.PersistentFlags().BoolVar(&jsonOut, "json", false, "emit machine-readable JSON / NDJSON")
+	rootCmd.AddCommand(
+		initCmd(), runCmd(), traceCmd(), diffCmd(), statsCmd(),
+		replayCmd(), connectCmd(), serveCmd(), doctorCmd(), versionCmd(),
+	)
+	return rootCmd.Execute()
 }
 
 func versionCmd() *cobra.Command {
@@ -42,7 +42,7 @@ func versionCmd() *cobra.Command {
 		Use:   "version",
 		Short: "Print version",
 		Run: func(cmd *cobra.Command, args []string) {
-			fmt.Printf("harnix %s\n", Version)
+			fmt.Fprintf(os.Stdout, "harnix %s\n", Version)
 		},
 	}
 }

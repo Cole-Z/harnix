@@ -1,23 +1,25 @@
 // Package harness implements the deterministic Model → Tool(s) → Policy/Budget → Checkpoint
-// state machine with resumable, replayable runs.
+// state machine with resumable, replayable, event-sourced runs.
 package harness
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/Cole-Z/harnix/internal/config"
 	"github.com/Cole-Z/harnix/internal/provider"
+	"github.com/Cole-Z/harnix/internal/secrets"
 	"github.com/Cole-Z/harnix/internal/tools"
 )
 
-// Exit codes.
 const (
 	ExitOK           = 0
 	ExitFail         = 1
@@ -25,69 +27,79 @@ const (
 	ExitBudgetOrLoop = 3
 )
 
-// EventType for append-only run events.
 type EventType string
 
 const (
-	EventRunStart      EventType = "run_start"
-	EventStepStart     EventType = "step_start"
-	EventModelDelta    EventType = "model_delta"
-	EventModelDone     EventType = "model_done"
-	EventToolStart     EventType = "tool_start"
-	EventToolEnd       EventType = "tool_end"
-	EventBudgetTrip    EventType = "budget_trip"
-	EventLoopDetected  EventType = "loop_detected"
-	EventRunEnd        EventType = "run_end"
-	EventError         EventType = "error"
+	EventRunStart     EventType = "run_start"
+	EventRunResume    EventType = "run_resume"
+	EventStepStart    EventType = "step_start"
+	EventModelDelta   EventType = "model_delta"
+	EventModelDone    EventType = "model_done"
+	EventToolStart    EventType = "tool_start"
+	EventToolEnd      EventType = "tool_end"
+	EventBudgetTrip   EventType = "budget_trip"
+	EventLoopDetected EventType = "loop_detected"
+	EventCompaction   EventType = "compaction"
+	EventRunEnd       EventType = "run_end"
+	EventError        EventType = "error"
 	EventSubagentStart EventType = "subagent_start"
 	EventSubagentEnd   EventType = "subagent_end"
 )
 
 // Event is one append-only JSONL record.
 type Event struct {
-	TS        time.Time      `json:"ts"`
-	Type      EventType      `json:"type"`
-	RunID     string         `json:"run_id"`
-	TraceID   string         `json:"trace_id,omitempty"`
-	Step      int            `json:"step,omitempty"`
-	Payload   map[string]any `json:"payload,omitempty"`
+	TS      time.Time      `json:"ts"`
+	Seq     int64          `json:"seq"`
+	Type    EventType      `json:"type"`
+	RunID   string         `json:"run_id"`
+	TraceID string         `json:"trace_id,omitempty"`
+	Step    int            `json:"step,omitempty"`
+	Payload map[string]any `json:"payload,omitempty"`
 }
 
-// State is compaction-safe structured run state.
+// State is compaction-safe structured run state (folded from events).
 type State struct {
-	RunID       string              `json:"run_id"`
-	TraceID     string              `json:"trace_id"`
-	Status      string              `json:"status"` // running|done|failed|budget|loop
-	ExitCode    int                 `json:"exit_code"`
-	Provider    string              `json:"provider"`
-	Model       string              `json:"model"`
-	Prompt      string              `json:"prompt"`
-	StartedAt   time.Time           `json:"started_at"`
-	EndedAt     time.Time           `json:"ended_at,omitempty"`
-	Step        int                 `json:"step"`
-	Messages    []provider.Message  `json:"messages"`
-	TotalUsage  provider.Usage      `json:"total_usage"`
-	TotalCost   float64             `json:"total_cost_usd"`
-	ToolErrors  int                 `json:"tool_errors"`
-	SpilledBytes int64              `json:"spilled_bytes_saved"`
-	LastError   string              `json:"last_error,omitempty"`
-	CallFingerprints []string       `json:"call_fingerprints,omitempty"`
+	RunID            string             `json:"run_id"`
+	TraceID          string             `json:"trace_id"`
+	Status           string             `json:"status"`
+	ExitCode         int                `json:"exit_code"`
+	Provider         string             `json:"provider"`
+	Model            string             `json:"model"`
+	Prompt           string             `json:"prompt"`
+	StartedAt        time.Time          `json:"started_at"`
+	EndedAt          time.Time          `json:"ended_at,omitempty"`
+	ElapsedWallMs    int64              `json:"elapsed_wall_ms"`
+	Step             int                `json:"step"`
+	Seq              int64              `json:"seq"`
+	Messages         []provider.Message `json:"messages"`
+	TotalUsage       provider.Usage     `json:"total_usage"`
+	TotalCost        float64            `json:"total_cost_usd"`
+	CostEstimated    bool               `json:"cost_estimated"`
+	ToolErrors       int                `json:"tool_errors"`
+	Retries          int                `json:"retries"`
+	SpilledBytes     int64              `json:"spilled_bytes_saved"`
+	LastError        string             `json:"last_error,omitempty"`
+	CallFingerprints []string           `json:"call_fingerprints,omitempty"`
 }
 
-// Listener receives live events (TUI / JSON stream).
 type Listener func(Event)
 
-// CostFunc estimates USD cost from usage.
-type CostFunc func(provider, model string, u provider.Usage) float64
+type CostFunc func(provider, model string, u provider.Usage) (float64, bool)
 
-// Options configures a harness run.
+// ExternalTools optionally extends the kernel with MCP/agents/peers.
+type ExternalTools interface {
+	Specs() []provider.ToolSpec
+	Execute(ctx context.Context, call provider.ToolCall) tools.Result
+}
+
 type Options struct {
 	WorkDir   string
-	HarnixDir string // usually .harnix
+	HarnixDir string
 	Config    *config.Config
 	Provider  provider.Provider
 	Model     string
 	Tools     *tools.Registry
+	External  ExternalTools
 	Listener  Listener
 	CostOf    CostFunc
 	System    string
@@ -95,14 +107,12 @@ type Options struct {
 	TraceID   string
 }
 
-// Harness is the run state machine.
 type Harness struct {
-	opts   Options
-	state  *State
-	store  *Store
+	opts  Options
+	state *State
+	store *Store
 }
 
-// New creates a harness.
 func New(opts Options) (*Harness, error) {
 	if opts.WorkDir == "" {
 		wd, _ := os.Getwd()
@@ -112,7 +122,7 @@ func New(opts Options) (*Harness, error) {
 		opts.HarnixDir = filepath.Join(opts.WorkDir, ".harnix")
 	}
 	if opts.CostOf == nil {
-		opts.CostOf = DefaultCost
+		opts.CostOf = CostOf
 	}
 	if opts.System == "" {
 		opts.System = "You are harnix, a concise coding agent. Use tools when needed. Prefer small, correct steps."
@@ -124,34 +134,46 @@ func New(opts Options) (*Harness, error) {
 	return &Harness{opts: opts, store: store}, nil
 }
 
-// Run executes a prompt (or resumes) until done / fail / budget / loop.
 func (h *Harness) Run(ctx context.Context, prompt string) (*State, int) {
+	budgets := h.opts.Config.Budgets
+
 	if h.opts.ResumeID != "" {
-		st, err := h.store.LoadState(h.opts.ResumeID)
-		if err != nil {
-			h.emit(Event{Type: EventError, Payload: map[string]any{"error": err.Error()}})
+		if err := SafeRunID(h.opts.ResumeID); err != nil {
 			return &State{Status: "failed", ExitCode: ExitFail, LastError: err.Error()}, ExitFail
 		}
+		st, err := h.store.LoadState(h.opts.ResumeID)
+		if err != nil {
+			msg := secrets.Redact(err.Error())
+			return &State{Status: "failed", ExitCode: ExitFail, LastError: msg}, ExitFail
+		}
 		h.state = st
+		switch st.Status {
+		case "done", "failed", "canceled", "truncated":
+			return st, st.ExitCode
+		case "budget", "loop":
+			// Explicit --resume after raising budgets / fixing policy may continue.
+			h.state.Status = "running"
+			h.state.LastError = ""
+			h.state.ExitCode = 0
+		}
+		synthesizeDanglingToolResults(h.state)
+		h.emit(Event{Type: EventRunResume, Payload: map[string]any{"step": h.state.Step, "elapsed_wall_ms": h.state.ElapsedWallMs}})
 		prompt = st.Prompt
 	} else {
 		id := uuid.NewString()
 		trace := h.opts.TraceID
 		if trace == "" {
-			trace = id
+			trace = strings.ReplaceAll(id, "-", "")
 		}
 		h.state = &State{
-			RunID:     id,
-			TraceID:   trace,
-			Status:    "running",
-			Provider:  h.opts.Provider.Name(),
-			Model:     h.opts.Model,
-			Prompt:    prompt,
+			RunID: id, TraceID: trace, Status: "running",
+			Provider: h.opts.Provider.Name(), Model: h.opts.Model, Prompt: prompt,
 			StartedAt: time.Now().UTC(),
 			Messages: []provider.Message{
 				{Role: provider.RoleSystem, Content: h.opts.System},
 				{Role: provider.RoleUser, Content: prompt},
 			},
+			CostEstimated: true,
 		}
 		if err := h.store.InitRun(h.state); err != nil {
 			return &State{Status: "failed", ExitCode: ExitFail, LastError: err.Error()}, ExitFail
@@ -161,19 +183,26 @@ func (h *Harness) Run(ctx context.Context, prompt string) (*State, int) {
 		}})
 	}
 
-	budgets := h.opts.Config.Budgets
-	deadline := h.state.StartedAt.Add(time.Duration(budgets.MaxWallSecs) * time.Second)
-	if h.opts.ResumeID != "" {
-		deadline = time.Now().UTC().Add(time.Duration(budgets.MaxWallSecs) * time.Second)
+	remaining := time.Duration(budgets.MaxWallSecs)*time.Second - time.Duration(h.state.ElapsedWallMs)*time.Millisecond
+	if remaining <= 0 {
+		h.emit(Event{Type: EventBudgetTrip, Payload: map[string]any{"reason": "max_wall_s"}})
+		return h.finish("budget", ExitBudgetOrLoop, "max_wall_s exceeded")
 	}
+	deadline := time.Now().Add(remaining)
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	wallStart := time.Now()
 
 	for {
+		h.state.ElapsedWallMs += time.Since(wallStart).Milliseconds()
+		wallStart = time.Now()
+
 		if err := ctx.Err(); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				h.emit(Event{Type: EventBudgetTrip, Payload: map[string]any{"reason": "max_wall_s"}})
+				return h.finish("budget", ExitBudgetOrLoop, "max_wall_s exceeded")
+			}
 			return h.finish("failed", ExitFail, err.Error())
-		}
-		if time.Now().UTC().After(deadline) {
-			h.emit(Event{Type: EventBudgetTrip, Payload: map[string]any{"reason": "max_wall_s"}})
-			return h.finish("budget", ExitBudgetOrLoop, "max_wall_s exceeded")
 		}
 		if h.state.Step >= budgets.MaxSteps {
 			h.emit(Event{Type: EventBudgetTrip, Payload: map[string]any{"reason": "max_steps", "step": h.state.Step}})
@@ -188,20 +217,25 @@ func (h *Harness) Run(ctx context.Context, prompt string) (*State, int) {
 			return h.finish("budget", ExitBudgetOrLoop, "max_cost_usd exceeded")
 		}
 
+		// Context compaction heuristic near token budget.
+		if budgets.MaxTokens > 0 && totalTokens(h.state.TotalUsage) > budgets.MaxTokens*8/10 {
+			h.compactContext()
+		}
+
 		h.state.Step++
 		step := h.state.Step
 		h.emit(Event{Type: EventStepStart, Step: step})
 		_ = h.checkpoint()
 
-		specs := h.opts.Tools.Specs()
-		req := provider.ChatRequest{
-			Model:    h.opts.Model,
-			Messages: h.state.Messages,
-			Tools:    specs,
-		}
+		specs := h.toolSpecs()
+		req := provider.ChatRequest{Model: h.opts.Model, Messages: h.state.Messages, Tools: specs}
 		ch, err := h.opts.Provider.ChatStream(ctx, req)
 		if err != nil {
-			return h.finish("failed", ExitFail, err.Error())
+			var ae *provider.AuthError
+			if errors.As(err, &ae) || isAuthMsg(err.Error()) {
+				return h.finish("failed", ExitConfig, secrets.Redact(err.Error()))
+			}
+			return h.finish("failed", ExitFail, secrets.Redact(err.Error()))
 		}
 
 		var text string
@@ -209,6 +243,8 @@ func (h *Harness) Run(ctx context.Context, prompt string) (*State, int) {
 		toolIdx := map[string]int{}
 		var usage provider.Usage
 		var ttft, latency int64
+		var finish string
+		var thoughtSig string
 
 		for ev := range ch {
 			switch ev.Type {
@@ -219,6 +255,9 @@ func (h *Harness) Run(ctx context.Context, prompt string) (*State, int) {
 				if ev.ToolCall != nil {
 					toolIdx[ev.ToolCall.ID] = len(toolCalls)
 					toolCalls = append(toolCalls, *ev.ToolCall)
+					if ev.ToolCall.ThoughtSignature != "" {
+						thoughtSig = ev.ToolCall.ThoughtSignature
+					}
 				}
 			case provider.EventToolCallDelta:
 				if ev.ToolCall != nil {
@@ -226,6 +265,10 @@ func (h *Harness) Run(ctx context.Context, prompt string) (*State, int) {
 						toolCalls[i].Arguments += ev.ToolCall.Arguments
 						if ev.ToolCall.Name != "" {
 							toolCalls[i].Name = ev.ToolCall.Name
+						}
+						if ev.ToolCall.ThoughtSignature != "" {
+							toolCalls[i].ThoughtSignature = ev.ToolCall.ThoughtSignature
+							thoughtSig = ev.ToolCall.ThoughtSignature
 						}
 					}
 				}
@@ -241,22 +284,40 @@ func (h *Harness) Run(ctx context.Context, prompt string) (*State, int) {
 				}
 				ttft = ev.TTFTMs
 				latency = ev.LatencyMs
+				if ev.Retries > h.state.Retries {
+					h.state.Retries = ev.Retries
+				}
+			case provider.EventRetry:
+				h.state.Retries++
 			case provider.EventError:
-				return h.finish("failed", ExitFail, ev.Error)
+				msg := secrets.Redact(ev.Error)
+				if isAuthMsg(msg) {
+					return h.finish("failed", ExitConfig, msg)
+				}
+				return h.finish("failed", ExitFail, msg)
+			case provider.EventDone:
+				finish = ev.FinishReason
 			}
 		}
 
 		h.state.TotalUsage = addUsage(h.state.TotalUsage, usage)
-		cost := h.opts.CostOf(h.state.Provider, h.state.Model, usage)
-		h.state.TotalCost += cost
+		cost, ok := h.opts.CostOf(h.state.Provider, h.state.Model, usage)
+		if ok {
+			h.state.TotalCost += cost
+		} else {
+			h.state.CostEstimated = false
+		}
 		h.emit(Event{Type: EventModelDone, Step: step, Payload: map[string]any{
-			"text": text, "tool_calls": len(toolCalls),
-			"usage": usage, "cost_usd": cost, "ttft_ms": ttft, "latency_ms": latency,
+			"text": text, "tool_calls": len(toolCalls), "usage": usage, "cost_usd": cost,
+			"cost_estimated": ok, "ttft_ms": ttft, "latency_ms": latency, "finish_reason": finish,
 		}})
 
-		asst := provider.Message{Role: provider.RoleAssistant, Content: text, ToolCalls: toolCalls}
+		asst := provider.Message{Role: provider.RoleAssistant, Content: text, ToolCalls: toolCalls, ThoughtSignature: thoughtSig}
 		h.state.Messages = append(h.state.Messages, asst)
 
+		if isTruncated(finish) {
+			return h.finish("truncated", ExitFail, fmt.Sprintf("model truncated (finish_reason=%s)", finish))
+		}
 		if len(toolCalls) == 0 {
 			return h.finish("done", ExitOK, "")
 		}
@@ -271,7 +332,7 @@ func (h *Harness) Run(ctx context.Context, prompt string) (*State, int) {
 			h.emit(Event{Type: EventToolStart, Step: step, Payload: map[string]any{
 				"name": tc.Name, "id": tc.ID, "arguments": tc.Arguments,
 			}})
-			res := h.opts.Tools.Execute(ctx, tc)
+			res := h.executeTool(ctx, tc)
 			if res.Error != "" {
 				h.state.ToolErrors++
 			}
@@ -284,7 +345,7 @@ func (h *Harness) Run(ctx context.Context, prompt string) (*State, int) {
 			h.emit(Event{Type: EventToolEnd, Step: step, Payload: map[string]any{
 				"name": tc.Name, "id": tc.ID, "error": res.Error,
 				"raw_bytes": res.RawBytes, "context_bytes": res.ContextBytes,
-				"spilled": res.Spilled, "blob_path": res.BlobPath,
+				"spilled": res.Spilled, "blob_path": res.BlobPath, "blob_hash": res.BlobHash,
 				"output_preview": truncate(res.Output, 500),
 			}})
 			out := res.Output
@@ -292,50 +353,123 @@ func (h *Harness) Run(ctx context.Context, prompt string) (*State, int) {
 				out = fmt.Sprintf("ERROR: %s\n%s", res.Error, out)
 			}
 			h.state.Messages = append(h.state.Messages, provider.Message{
-				Role:       provider.RoleTool,
-				ToolCallID: tc.ID,
-				Name:       tc.Name,
-				Content:    out,
+				Role: provider.RoleTool, ToolCallID: tc.ID, Name: tc.Name, Content: out,
 			})
+			_ = h.checkpoint()
 		}
-		_ = h.checkpoint()
 	}
 }
 
+func (h *Harness) toolSpecs() []provider.ToolSpec {
+	specs := h.opts.Tools.Specs()
+	if h.opts.External != nil {
+		specs = append(specs, h.opts.External.Specs()...)
+	}
+	return specs
+}
+
+func (h *Harness) executeTool(ctx context.Context, tc provider.ToolCall) tools.Result {
+	switch tc.Name {
+	case "shell", "read", "patch", "search":
+		return h.opts.Tools.Execute(ctx, tc)
+	default:
+		if h.opts.External != nil {
+			return h.opts.External.Execute(ctx, tc)
+		}
+		return tools.Result{Error: fmt.Sprintf("unknown tool %q", tc.Name)}
+	}
+}
+
+func (h *Harness) compactContext() {
+	// Keep system + last user + trailing tool/assistant turns (last ~12 messages).
+	msgs := h.state.Messages
+	if len(msgs) <= 14 {
+		return
+	}
+	keep := make([]provider.Message, 0, 14)
+	if len(msgs) > 0 && msgs[0].Role == provider.RoleSystem {
+		keep = append(keep, msgs[0])
+		msgs = msgs[1:]
+	}
+	dropped := len(msgs) - 12
+	if dropped > 0 {
+		msgs = msgs[dropped:]
+	}
+	keep = append(keep, msgs...)
+	h.state.Messages = keep
+	h.emit(Event{Type: EventCompaction, Payload: map[string]any{"dropped": dropped, "kept": len(keep)}})
+}
+
 func (h *Harness) finish(status string, code int, errMsg string) (*State, int) {
+	if h.state == nil {
+		return &State{Status: status, ExitCode: code, LastError: errMsg}, code
+	}
 	h.state.Status = status
 	h.state.ExitCode = code
-	h.state.LastError = errMsg
+	h.state.LastError = secrets.Redact(errMsg)
 	h.state.EndedAt = time.Now().UTC()
 	h.emit(Event{Type: EventRunEnd, Payload: map[string]any{
-		"status": status, "exit_code": code, "error": errMsg,
-		"steps": h.state.Step, "cost_usd": h.state.TotalCost,
+		"status": status, "exit_code": code, "error": h.state.LastError,
+		"steps": h.state.Step, "cost_usd": h.state.TotalCost, "cost_estimated": h.state.CostEstimated,
 		"usage": h.state.TotalUsage, "tool_errors": h.state.ToolErrors,
-		"spilled_bytes_saved": h.state.SpilledBytes,
+		"spilled_bytes_saved": h.state.SpilledBytes, "retries": h.state.Retries,
+		"elapsed_wall_ms": h.state.ElapsedWallMs,
 	}})
 	_ = h.checkpoint()
 	return h.state, code
 }
 
 func (h *Harness) checkpoint() error {
+	if h.state == nil {
+		return nil
+	}
 	return h.store.SaveState(h.state)
 }
 
 func (h *Harness) emit(ev Event) {
+	if h.state == nil {
+		return
+	}
+	h.state.Seq++
+	ev.Seq = h.state.Seq
 	ev.TS = time.Now().UTC()
 	ev.RunID = h.state.RunID
 	ev.TraceID = h.state.TraceID
+	if ev.Payload != nil {
+		b, _ := json.Marshal(ev.Payload)
+		_ = json.Unmarshal([]byte(secrets.Redact(string(b))), &ev.Payload)
+	}
 	_ = h.store.AppendEvent(h.state.RunID, ev)
 	if h.opts.Listener != nil {
 		h.opts.Listener(ev)
 	}
 }
 
-// State returns current state (may be nil before Run).
 func (h *Harness) State() *State { return h.state }
-
-// Store exposes the underlying store.
 func (h *Harness) Store() *Store { return h.store }
+
+// ValidateRunID exposes SafeRunID on the store.
+func (s *Store) ValidateRunID(id string) error { return SafeRunID(id) }
+
+func synthesizeDanglingToolResults(st *State) {
+	pending := map[string]string{}
+	for _, m := range st.Messages {
+		if m.Role == provider.RoleAssistant {
+			for _, tc := range m.ToolCalls {
+				pending[tc.ID] = tc.Name
+			}
+		}
+		if m.Role == provider.RoleTool {
+			delete(pending, m.ToolCallID)
+		}
+	}
+	for id, name := range pending {
+		st.Messages = append(st.Messages, provider.Message{
+			Role: provider.RoleTool, ToolCallID: id, Name: name,
+			Content: "ERROR: tool call interrupted; resumed without result",
+		})
+	}
+}
 
 func totalTokens(u provider.Usage) int {
 	return u.InputTokens + u.OutputTokens + u.ReasoningTokens
@@ -343,25 +477,18 @@ func totalTokens(u provider.Usage) int {
 
 func addUsage(a, b provider.Usage) provider.Usage {
 	return provider.Usage{
-		InputTokens:     a.InputTokens + b.InputTokens,
-		CachedTokens:    a.CachedTokens + b.CachedTokens,
-		OutputTokens:    a.OutputTokens + b.OutputTokens,
-		ReasoningTokens: a.ReasoningTokens + b.ReasoningTokens,
+		InputTokens: a.InputTokens + b.InputTokens, CachedTokens: a.CachedTokens + b.CachedTokens,
+		CacheCreationTokens: a.CacheCreationTokens + b.CacheCreationTokens,
+		OutputTokens: a.OutputTokens + b.OutputTokens, ReasoningTokens: a.ReasoningTokens + b.ReasoningTokens,
 	}
 }
 
-func fingerprint(tc provider.ToolCall) string {
-	return tc.Name + "|" + tc.Arguments
-}
+func fingerprint(tc provider.ToolCall) string { return tc.Name + "|" + tc.Arguments }
 
-// loopDetected trips when the same fingerprint appears 3 times in a row
-// or 4 times in the last 8 calls.
 func loopDetected(fps []string) bool {
 	n := len(fps)
-	if n >= 3 {
-		if fps[n-1] == fps[n-2] && fps[n-2] == fps[n-3] {
-			return true
-		}
+	if n >= 3 && fps[n-1] == fps[n-2] && fps[n-2] == fps[n-3] {
+		return true
 	}
 	if n >= 4 {
 		window := fps
@@ -386,8 +513,59 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
-// MarshalEvent is a helper for JSON listeners.
-func MarshalEvent(ev Event) []byte {
-	b, _ := json.Marshal(ev)
-	return b
+func isTruncated(finish string) bool {
+	f := strings.ToLower(finish)
+	return f == "length" || f == "max_tokens" || f == "max_output_tokens"
+}
+
+func isAuthMsg(s string) bool {
+	l := strings.ToLower(s)
+	return strings.Contains(l, "api key") || strings.Contains(l, "unauthorized") || strings.Contains(l, "401") || strings.Contains(l, "missing or invalid")
+}
+
+// FoldState rebuilds state from events (for replay verification).
+func FoldState(evs []Event) *State {
+	st := &State{Status: "running"}
+	for _, ev := range evs {
+		st.Seq = ev.Seq
+		st.RunID = ev.RunID
+		st.TraceID = ev.TraceID
+		switch ev.Type {
+		case EventRunStart:
+			st.StartedAt = ev.TS
+			if p, ok := ev.Payload["provider"].(string); ok {
+				st.Provider = p
+			}
+			if m, ok := ev.Payload["model"].(string); ok {
+				st.Model = m
+			}
+			if p, ok := ev.Payload["prompt"].(string); ok {
+				st.Prompt = p
+			}
+		case EventStepStart:
+			st.Step = ev.Step
+		case EventRunEnd:
+			if s, ok := ev.Payload["status"].(string); ok {
+				st.Status = s
+			}
+			if c, ok := asInt(ev.Payload["exit_code"]); ok {
+				st.ExitCode = c
+			}
+			st.EndedAt = ev.TS
+		}
+	}
+	return st
+}
+
+func asInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int(n), true
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	default:
+		return 0, false
+	}
 }

@@ -31,12 +31,12 @@ func NewOpenAI(cfg Config) *OpenAI {
 func (o *OpenAI) Name() string { return "openai" }
 
 type oaiRequest struct {
-	Model       string       `json:"model"`
-	Messages    []oaiMessage `json:"messages"`
-	Tools       []oaiTool    `json:"tools,omitempty"`
-	Stream      bool         `json:"stream"`
-	MaxTokens   int          `json:"max_tokens,omitempty"`
-	Temperature float64      `json:"temperature,omitempty"`
+	Model       string         `json:"model"`
+	Messages    []oaiMessage   `json:"messages"`
+	Tools       []oaiTool      `json:"tools,omitempty"`
+	Stream      bool           `json:"stream"`
+	MaxTokens   int            `json:"max_tokens,omitempty"`
+	Temperature float64        `json:"temperature,omitempty"`
 	StreamOpts  *oaiStreamOpts `json:"stream_options,omitempty"`
 }
 
@@ -53,9 +53,9 @@ type oaiMessage struct {
 }
 
 type oaiToolCall struct {
-	ID       string       `json:"id"`
-	Type     string       `json:"type"`
-	Function oaiFunction  `json:"function"`
+	ID       string      `json:"id"`
+	Type     string      `json:"type"`
+	Function oaiFunction `json:"function"`
 }
 
 type oaiFunction struct {
@@ -102,119 +102,220 @@ type oaiChunk struct {
 
 func (o *OpenAI) ChatStream(ctx context.Context, req ChatRequest) (<-chan StreamEvent, error) {
 	body := oaiRequest{
-		Model:    firstNonEmpty(req.Model, o.cfg.Model),
-		Messages: toOAIMessages(req.Messages),
-		Tools:    toOAITools(req.Tools),
-		Stream:   true,
-		StreamOpts: &oaiStreamOpts{IncludeUsage: true},
-		MaxTokens: req.MaxTokens,
+		Model:       firstNonEmpty(req.Model, o.cfg.Model),
+		Messages:    toOAIMessages(req.Messages),
+		Tools:       toOAITools(req.Tools),
+		Stream:      true,
+		StreamOpts:  &oaiStreamOpts{IncludeUsage: true},
+		MaxTokens:   req.MaxTokens,
 		Temperature: req.Temperature,
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, o.cfg.BaseURL+"/chat/completions", bytes.NewReader(raw))
-	if err != nil {
-		return nil, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if o.cfg.APIKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+o.cfg.APIKey)
-	}
 
 	ch := make(chan StreamEvent, 64)
 	go func() {
 		defer close(ch)
 		start := time.Now()
-		var ttft int64
-		resp, err := o.client.Do(httpReq)
-		if err != nil {
-			ch <- StreamEvent{Type: EventError, Error: err.Error()}
+		retries := 0
+
+		for attempt := 0; attempt <= 3; attempt++ {
+			if ctx.Err() != nil {
+				_ = sendEvent(ctx, ch, StreamEvent{Type: EventError, Error: redactErr(ctx.Err()), Retries: retries})
+				return
+			}
+			if attempt > 0 {
+				select {
+				case <-ctx.Done():
+					_ = sendEvent(ctx, ch, StreamEvent{Type: EventError, Error: redactErr(ctx.Err()), Retries: retries})
+					return
+				case <-time.After(backoff(attempt - 1)):
+				}
+				if !sendEvent(ctx, ch, StreamEvent{Type: EventRetry, Retries: retries}) {
+					return
+				}
+				retries++
+			}
+
+			httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, o.cfg.BaseURL+"/chat/completions", bytes.NewReader(raw))
+			if err != nil {
+				_ = sendEvent(ctx, ch, StreamEvent{Type: EventError, Error: redactErr(err), Retries: retries})
+				return
+			}
+			httpReq.Header.Set("Content-Type", "application/json")
+			if o.cfg.APIKey != "" {
+				httpReq.Header.Set("Authorization", "Bearer "+o.cfg.APIKey)
+			}
+
+			resp, err := o.client.Do(httpReq)
+			if err != nil {
+				_ = sendEvent(ctx, ch, StreamEvent{Type: EventError, Error: redactErr(err), Retries: retries})
+				return
+			}
+
+			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+				b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+				_ = resp.Body.Close()
+				ae := &AuthError{Provider: "openai", Hint: "set OPENAI_API_KEY or provider.api_key in config"}
+				_ = bodyBits(b)
+				_ = sendEvent(ctx, ch, StreamEvent{
+					Type:    EventError,
+					Error:   redactErr(fmt.Errorf("%s: %s", ae.Error(), string(b))),
+					Retries: retries,
+				})
+				return
+			}
+
+			if isRetryableStatus(resp.StatusCode) {
+				_, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
+				_ = resp.Body.Close()
+				if attempt < 3 {
+					continue
+				}
+				_ = sendEvent(ctx, ch, StreamEvent{
+					Type:    EventError,
+					Error:   redactErr(fmt.Errorf("openai http %d after retries", resp.StatusCode)),
+					Retries: retries,
+				})
+				return
+			}
+
+			if resp.StatusCode >= 300 {
+				b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+				_ = resp.Body.Close()
+				_ = sendEvent(ctx, ch, StreamEvent{
+					Type:    EventError,
+					Error:   redactErr(fmt.Errorf("openai http %d: %s", resp.StatusCode, string(b))),
+					Retries: retries,
+				})
+				return
+			}
+
+			o.streamChunks(ctx, ch, resp.Body, start, retries)
+			_ = resp.Body.Close()
 			return
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode >= 300 {
-			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-			ch <- StreamEvent{Type: EventError, Error: fmt.Sprintf("openai http %d: %s", resp.StatusCode, string(b))}
-			return
-		}
-		scanner := bufio.NewScanner(resp.Body)
-		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-		toolIDs := map[int]string{}
-		started := map[int]bool{}
-		for scanner.Scan() {
-			line := scanner.Text()
-			if !strings.HasPrefix(line, "data: ") {
-				continue
-			}
-			payload := strings.TrimPrefix(line, "data: ")
-			if payload == "[DONE]" {
-				break
-			}
-			var chunk oaiChunk
-			if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
-				continue
-			}
-			if ttft == 0 {
-				ttft = time.Since(start).Milliseconds()
-			}
-			if chunk.Usage != nil {
-				u := &Usage{
-					InputTokens:  chunk.Usage.PromptTokens,
-					OutputTokens: chunk.Usage.CompletionTokens,
-				}
-				if chunk.Usage.PromptTokensDetails != nil {
-					u.CachedTokens = chunk.Usage.PromptTokensDetails.CachedTokens
-				}
-				if chunk.Usage.CompletionTokensDetails != nil {
-					u.ReasoningTokens = chunk.Usage.CompletionTokensDetails.ReasoningTokens
-				}
-				ch <- StreamEvent{Type: EventUsage, Usage: u, TTFTMs: ttft, LatencyMs: time.Since(start).Milliseconds()}
-			}
-			if len(chunk.Choices) == 0 {
-				continue
-			}
-			delta := chunk.Choices[0].Delta
-			if delta.Content != "" {
-				ch <- StreamEvent{Type: EventTextDelta, Text: delta.Content, TTFTMs: ttft}
-			}
-			for _, tc := range delta.ToolCalls {
-				id := tc.ID
-				if id == "" {
-					id = toolIDs[tc.Index]
-				} else {
-					toolIDs[tc.Index] = id
-				}
-				if id == "" {
-					id = fmt.Sprintf("tool_%d", tc.Index)
-					toolIDs[tc.Index] = id
-				}
-				if !started[tc.Index] {
-					started[tc.Index] = true
-					ch <- StreamEvent{Type: EventToolCallStart, ToolCall: &ToolCall{ID: id, Name: tc.Function.Name}}
-				}
-				if tc.Function.Arguments != "" || tc.Function.Name != "" {
-					ch <- StreamEvent{Type: EventToolCallDelta, ToolCall: &ToolCall{ID: id, Name: tc.Function.Name, Arguments: tc.Function.Arguments}}
-				}
-			}
-			if chunk.Choices[0].FinishReason != nil && *chunk.Choices[0].FinishReason != "" {
-				for idx, id := range toolIDs {
-					ch <- StreamEvent{Type: EventToolCallEnd, ToolCall: &ToolCall{ID: id, Name: fmt.Sprintf("%d", idx)}}
-				}
-				ch <- StreamEvent{
-					Type:         EventDone,
-					FinishReason: *chunk.Choices[0].FinishReason,
-					TTFTMs:       ttft,
-					LatencyMs:    time.Since(start).Milliseconds(),
-				}
-			}
-		}
-		if err := scanner.Err(); err != nil {
-			ch <- StreamEvent{Type: EventError, Error: err.Error()}
 		}
 	}()
 	return ch, nil
+}
+
+func bodyBits(_ []byte) int { return 0 }
+
+func (o *OpenAI) streamChunks(ctx context.Context, ch chan<- StreamEvent, body io.Reader, start time.Time, retries int) {
+	var ttft int64
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	toolIDs := map[int]string{}
+	toolNames := map[int]string{}
+	started := map[int]bool{}
+	var finishReason string
+	gotDone := false
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		payload := strings.TrimPrefix(line, "data: ")
+		if payload == "[DONE]" {
+			gotDone = true
+			break
+		}
+		var chunk oaiChunk
+		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+			continue
+		}
+		if ttft == 0 {
+			ttft = time.Since(start).Milliseconds()
+		}
+		if chunk.Usage != nil {
+			u := &Usage{
+				InputTokens:  chunk.Usage.PromptTokens,
+				OutputTokens: chunk.Usage.CompletionTokens,
+			}
+			if chunk.Usage.PromptTokensDetails != nil {
+				u.CachedTokens = chunk.Usage.PromptTokensDetails.CachedTokens
+			}
+			if chunk.Usage.CompletionTokensDetails != nil {
+				u.ReasoningTokens = chunk.Usage.CompletionTokensDetails.ReasoningTokens
+			}
+			_ = sendEvent(ctx, ch, StreamEvent{
+				Type: EventUsage, Usage: u, TTFTMs: ttft,
+				LatencyMs: time.Since(start).Milliseconds(), Retries: retries,
+			})
+		}
+		if len(chunk.Choices) == 0 {
+			continue
+		}
+		choice := chunk.Choices[0]
+		delta := choice.Delta
+		if delta.Content != "" {
+			if !sendEvent(ctx, ch, StreamEvent{Type: EventTextDelta, Text: delta.Content, TTFTMs: ttft, Retries: retries}) {
+				return
+			}
+		}
+		for _, tc := range delta.ToolCalls {
+			id := tc.ID
+			if id == "" {
+				id = toolIDs[tc.Index]
+			} else {
+				toolIDs[tc.Index] = id
+			}
+			if id == "" {
+				id = fmt.Sprintf("tool_%d", tc.Index)
+				toolIDs[tc.Index] = id
+			}
+			if tc.Function.Name != "" {
+				toolNames[tc.Index] = tc.Function.Name
+			}
+			if !started[tc.Index] && tc.Function.Name != "" {
+				started[tc.Index] = true
+				if !sendEvent(ctx, ch, StreamEvent{
+					Type: EventToolCallStart, ToolCall: &ToolCall{ID: id, Name: tc.Function.Name}, Retries: retries,
+				}) {
+					return
+				}
+			}
+			if tc.Function.Arguments != "" || tc.Function.Name != "" {
+				if !sendEvent(ctx, ch, StreamEvent{
+					Type: EventToolCallDelta,
+					ToolCall: &ToolCall{ID: id, Name: tc.Function.Name, Arguments: tc.Function.Arguments},
+					Retries: retries,
+				}) {
+					return
+				}
+			}
+		}
+		if choice.FinishReason != nil && *choice.FinishReason != "" {
+			finishReason = *choice.FinishReason
+			for idx, id := range toolIDs {
+				name := toolNames[idx]
+				_ = sendEvent(ctx, ch, StreamEvent{Type: EventToolCallEnd, ToolCall: &ToolCall{ID: id, Name: name}, Retries: retries})
+			}
+			_ = sendEvent(ctx, ch, StreamEvent{
+				Type:         EventDone,
+				FinishReason: finishReason,
+				TTFTMs:       ttft,
+				LatencyMs:    time.Since(start).Milliseconds(),
+				Retries:      retries,
+			})
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		_ = sendEvent(ctx, ch, StreamEvent{Type: EventError, Error: redactErr(err), Retries: retries})
+		return
+	}
+	if gotDone && finishReason == "" {
+		_ = sendEvent(ctx, ch, StreamEvent{
+			Type:         EventDone,
+			FinishReason: "stop",
+			TTFTMs:       ttft,
+			LatencyMs:    time.Since(start).Milliseconds(),
+			Retries:      retries,
+		})
+	}
 }
 
 func toOAIMessages(msgs []Message) []oaiMessage {
@@ -248,11 +349,4 @@ func toOAITools(tools []ToolSpec) []oaiTool {
 		out = append(out, ot)
 	}
 	return out
-}
-
-func firstNonEmpty(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }

@@ -19,9 +19,6 @@ builds:
     goarch:
       - amd64
       - arm64
-    ignore:
-      - goos: windows
-        goarch: arm64
     ldflags:
       - -s -w -X github.com/Cole-Z/harnix/cmd/harnix/cli.Version={{.Version}}
 
@@ -56,6 +53,7 @@ brews:
       bin.install "harnix"
     test: |
       system "#{bin}/harnix", "version"
+    skip_upload: true
 
 scoop:
   - repository:
@@ -65,3 +63,4 @@ scoop:
     homepage: https://github.com/Cole-Z/harnix
     description: Minimal, cross-platform, vendor-agnostic AI agent harness
     license: MIT
+    skip_upload: true

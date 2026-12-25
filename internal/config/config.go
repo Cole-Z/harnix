@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/Cole-Z/harnix/internal/secrets"
 )
 
 const DefaultFilename = "harnix.yaml"
@@ -59,11 +61,11 @@ type ToolPolicy struct {
 
 // MCPServerConfig describes an MCP peer (stdio or Streamable HTTP).
 type MCPServerConfig struct {
-	Name    string            `yaml:"name"`
-	Transport string          `yaml:"transport"` // stdio | http
-	Command []string          `yaml:"command,omitempty"`
-	URL     string            `yaml:"url,omitempty"`
-	Env     map[string]string `yaml:"env,omitempty"`
+	Name      string            `yaml:"name"`
+	Transport string            `yaml:"transport"` // stdio | http
+	Command   []string          `yaml:"command,omitempty"`
+	URL       string            `yaml:"url,omitempty"`
+	Env       map[string]string `yaml:"env,omitempty"`
 }
 
 // PeerConfig describes an A2A/ACP peer.
@@ -159,30 +161,51 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-// Write writes the config as YAML to path.
+// Write writes the config as YAML to path, never persisting expanded secrets.
 func (c *Config) Write(path string) error {
-	data, err := yaml.Marshal(c)
+	cp := *c
+	cp.Provider.APIKey = secrets.MaskEnvPlaceholder(c.Provider.APIKey)
+	data, err := yaml.Marshal(&cp)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o644)
+	tmp, err := os.CreateTemp(".", ".harnix-cfg-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	_ = tmp.Chmod(0o600)
+	_ = tmp.Close()
+	return os.Rename(name, path)
+}
+
+// DetectedProvider is the result of env sniffing.
+type DetectedProvider struct {
+	Name      string
+	APIKeyEnv string
+	BaseURL   string
+	Model     string
 }
 
 // DetectProviderEnv inspects common provider env vars and suggests a config.
-func DetectProviderEnv() (name, apiKeyEnv, model string) {
-	checks := []struct {
-		name, env, model string
-	}{
-		{"openai", "OPENAI_API_KEY", "gpt-4o-mini"},
-		{"anthropic", "ANTHROPIC_API_KEY", "claude-sonnet-4-20250514"},
-		{"google", "GOOGLE_API_KEY", "gemini-2.0-flash"},
-		{"openai", "OPENROUTER_API_KEY", "openrouter/auto"},
-		{"openai", "XAI_API_KEY", "grok-2-latest"},
+// OpenRouter/xAI are paired with the correct base URL (never api.openai.com).
+func DetectProviderEnv() DetectedProvider {
+	checks := []DetectedProvider{
+		{Name: "openai", APIKeyEnv: "OPENROUTER_API_KEY", BaseURL: "https://openrouter.ai/api/v1", Model: "openrouter/auto"},
+		{Name: "openai", APIKeyEnv: "XAI_API_KEY", BaseURL: "https://api.x.ai/v1", Model: "grok-2-latest"},
+		{Name: "openai", APIKeyEnv: "OPENAI_API_KEY", BaseURL: "", Model: "gpt-4o-mini"},
+		{Name: "anthropic", APIKeyEnv: "ANTHROPIC_API_KEY", BaseURL: "", Model: "claude-sonnet-4-20250514"},
+		{Name: "google", APIKeyEnv: "GOOGLE_API_KEY", BaseURL: "", Model: "gemini-2.0-flash"},
 	}
 	for _, c := range checks {
-		if os.Getenv(c.env) != "" {
-			return c.name, c.env, c.model
+		if os.Getenv(c.APIKeyEnv) != "" {
+			return c
 		}
 	}
-	return "mock", "", "mock-demo"
+	return DetectedProvider{Name: "mock", Model: "mock-demo"}
 }

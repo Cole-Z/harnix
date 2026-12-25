@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="640" viewBox="0 0 1100 640" role="img" aria-label="harnix TUI demo">
+  <defs>
+    <linearGradient id="frame" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1A2230"/>
+      <stop offset="100%" stop-color="#101722"/>
+    </linearGradient>
+  </defs>
+  <rect width="1100" height="640" rx="16" fill="#0B1018"/>
+  <rect x="24" y="24" width="1052" height="592" rx="12" fill="url(#frame)" stroke="#2A3A50"/>
+  <circle cx="56" cy="56" r="7" fill="#FF5F57"/>
+  <circle cx="80" cy="56" r="7" fill="#FEBC2E"/>
+  <circle cx="104" cy="56" r="7" fill="#28C840"/>
+  <text x="140" y="62" font-family="ui-monospace, Menlo, monospace" font-size="14" fill="#8AA0B8">harnix — mock demo</text>
+
+  <text x="48" y="110" font-family="ui-monospace, Menlo, monospace" font-size="15" fill="#3DDC97">$ harnix run --mock "Summarize this repository"</text>
+  <text x="48" y="145" font-family="ui-monospace, Menlo, monospace" font-size="14" fill="#D7E0EE">I'll search the workspace for relevant files.</text>
+  <text x="48" y="175" font-family="ui-monospace, Menlo, monospace" font-size="14" fill="#5B8CFF">→ tool search</text>
+  <text x="48" y="200" font-family="ui-monospace, Menlo, monospace" font-size="14" fill="#3DDC97">✓ search</text>
+  <text x="48" y="230" font-family="ui-monospace, Menlo, monospace" font-size="14" fill="#D7E0EE">Next I'll read the README.</text>
+  <text x="48" y="260" font-family="ui-monospace, Menlo, monospace" font-size="14" fill="#5B8CFF">→ tool read</text>
+  <text x="48" y="285" font-family="ui-monospace, Menlo, monospace" font-size="14" fill="#3DDC97">✓ read</text>
+  <text x="48" y="315" font-family="ui-monospace, Menlo, monospace" font-size="14" fill="#D7E0EE">Harnix is a minimal, cross-platform AI agent harness in pure Go.</text>
+  <text x="48" y="345" font-family="ui-monospace, Menlo, monospace" font-size="13" fill="#7F90A8">— done (exit 0) —</text>
+
+  <text x="48" y="395" font-family="ui-monospace, Menlo, monospace" font-size="15" fill="#3DDC97">$ harnix replay latest</text>
+  <text x="48" y="425" font-family="ui-monospace, Menlo, monospace" font-size="13" fill="#A9B7CC">seq=1 run_start · seq=4 tool_end search · seq=7 tool_end read · seq=9 run_end</text>
+
+  <text x="48" y="470" font-family="ui-monospace, Menlo, monospace" font-size="15" fill="#3DDC97">$ harnix diff prev latest</text>
+  <text x="48" y="500" font-family="ui-monospace, Menlo, monospace" font-size="13" fill="#A9B7CC">metric            prev         latest         delta</text>
+  <text x="48" y="522" font-family="ui-monospace, Menlo, monospace" font-size="13" fill="#A9B7CC">cost_usd        0.000105      0.000105      0.000000</text>
+
+  <text x="48" y="565" font-family="ui-monospace, Menlo, monospace" font-size="15" fill="#3DDC97">$ harnix stats</text>
+  <text x="48" y="590" font-family="ui-monospace, Menlo, monospace" font-size="13" fill="#A9B7CC">runs=2  cost_usd=0.000210  by provider: mock  by tool: search, read</text>
+
+  <!-- animated cursor blink -->
+  <rect x="430" y="98" width="9" height="18" fill="#3DDC97">
+    <animate attributeName="opacity" values="1;0;1" dur="1.2s" repeatCount="indefinite"/>
+  </rect>
+</svg>

@@ -19,33 +19,31 @@ func initCmd() *cobra.Command {
 				return fmt.Errorf("%s already exists", path)
 			}
 			cfg := config.Default()
-			name, env, model := config.DetectProviderEnv()
-			cfg.Provider.Name = name
-			cfg.Model = model
-			if env != "" {
-				cfg.Provider.APIKey = "${" + env + "}"
+			d := config.DetectProviderEnv()
+			cfg.Provider.Name = d.Name
+			cfg.Model = d.Model
+			cfg.Provider.BaseURL = d.BaseURL
+			if d.APIKeyEnv != "" {
+				cfg.Provider.APIKey = "${" + d.APIKeyEnv + "}"
 			} else {
 				cfg.Provider.APIKey = ""
-			}
-			if name == "openai" && os.Getenv("OPENROUTER_API_KEY") != "" {
-				cfg.Provider.BaseURL = "https://openrouter.ai/api/v1"
-			}
-			if name == "openai" && os.Getenv("XAI_API_KEY") != "" {
-				cfg.Provider.BaseURL = "https://api.x.ai/v1"
-				cfg.Provider.APIKey = "${XAI_API_KEY}"
 			}
 			if err := cfg.Write(path); err != nil {
 				return err
 			}
 			fmt.Printf("wrote %s\n", path)
-			fmt.Printf("provider=%s model=%s\n", cfg.Provider.Name, cfg.Model)
-			if name == "mock" {
+			fmt.Printf("provider=%s model=%s", cfg.Provider.Name, cfg.Model)
+			if cfg.Provider.BaseURL != "" {
+				fmt.Printf(" base_url=%s", cfg.Provider.BaseURL)
+			}
+			fmt.Println()
+			if d.Name == "mock" {
 				fmt.Println("no API keys detected — using mock provider (try: harnix run --mock \"hello\")")
 			} else {
-				fmt.Printf("detected %s\n", env)
+				fmt.Printf("detected %s\n", d.APIKeyEnv)
 			}
-			_ = os.MkdirAll(".harnix/runs", 0o755)
-			_ = os.MkdirAll(".harnix/blobs", 0o755)
+			_ = os.MkdirAll(".harnix/runs", 0o700)
+			_ = os.MkdirAll(".harnix/blobs", 0o700)
 			return nil
 		},
 	}

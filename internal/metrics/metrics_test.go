@@ -70,7 +70,7 @@ func TestIndexDiffTraceStats(t *testing.T) {
 	if !strings.Contains(table, "input_tokens") {
 		t.Fatalf("diff=%s", table)
 	}
-	evs, _ := hs.LoadEvents(st.RunID)
+	evs, _, _ := hs.LoadEvents(st.RunID)
 	tr := FormatTrace(st, evs)
 	if !strings.Contains(tr, "step") {
 		t.Fatalf("trace=%s", tr)
@@ -96,7 +96,7 @@ func TestExportOTLP(t *testing.T) {
 		w.WriteHeader(200)
 	}))
 	defer ts.Close()
-	err := ExportOTLP(context.Background(), ts.URL, []Row{{
+	err := ExportOTLP(context.Background(), ts.URL, nil, []Row{{
 		RunID: "r1", Provider: "mock", Model: "mock-demo", InputTokens: 10, OutputTokens: 5, LatencyMs: 12,
 	}})
 	if err != nil {

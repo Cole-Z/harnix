@@ -1,5 +1,3 @@
-// Package connect implements multi-agent and tool bridges:
-// MCP client, CLI-agent driver, local subagent, and A2A/ACP peers.
 package connect
 
 import (
@@ -10,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -21,49 +20,39 @@ import (
 
 const lazyToolThreshold = 8
 
-// ToolDesc is a discovered external tool.
 type ToolDesc struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
 	Parameters  map[string]any `json:"parameters"`
-	Source      string         `json:"source"` // mcp:<name> | cli:<name> | peer:<name>
+	Source      string         `json:"source"`
 }
 
-// MCPClient speaks MCP over stdio or Streamable HTTP with deferred schema loading.
 type MCPClient struct {
 	Name      string
-	Transport string // stdio | http
+	Transport string
 	Command   []string
 	URL       string
 	Env       []string
 
-	mu       sync.Mutex
-	cmd      *exec.Cmd
-	stdin    io.WriteCloser
-	stdout   *bufio.Reader
-	idSeq    atomic.Int64
-	tools    []ToolDesc
-	schemas  map[string]map[string]any // name -> full schema when lazily loaded
-	lazy     bool
+	mu         sync.Mutex
+	procCancel context.CancelFunc
+	cmd        *exec.Cmd
+	stdin      io.WriteCloser
+	stdout     *bufio.Reader
+	idSeq      atomic.Int64
+	pending    map[int64]chan jsonRPCResponse
+	tools      []ToolDesc
+	schemas    map[string]map[string]any
+	activated  map[string]provider.ToolSpec
+	lazy       bool
 	httpClient *http.Client
 	sessionID  string
-}
-
-// NewMCPClient constructs an MCP client (not yet connected).
-func NewMCPClient(name, transport string, command []string, url string) *MCPClient {
-	return &MCPClient{
-		Name:       name,
-		Transport:  transport,
-		Command:    command,
-		URL:        url,
-		schemas:    map[string]map[string]any{},
-		httpClient: &http.Client{Timeout: 60 * time.Second},
-	}
+	closed     bool
 }
 
 type jsonRPCRequest struct {
 	JSONRPC string `json:"jsonrpc"`
-	ID      int64  `json:"id"`
+	ID      int64  `json:"id,omitempty"`
 	Method  string `json:"method"`
 	Params  any    `json:"params,omitempty"`
 }
@@ -76,51 +65,74 @@ type jsonRPCResponse struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 	} `json:"error,omitempty"`
+	Method string `json:"method,omitempty"`
 }
 
-// Connect initializes the MCP session and lists tools (lazy when >8).
+func NewMCPClient(name, transport string, command []string, url string) *MCPClient {
+	return &MCPClient{
+		Name: name, Transport: transport, Command: command, URL: url,
+		schemas: map[string]map[string]any{}, activated: map[string]provider.ToolSpec{},
+		pending: map[int64]chan jsonRPCResponse{},
+		httpClient: &http.Client{Timeout: 60 * time.Second},
+	}
+}
+
 func (c *MCPClient) Connect(ctx context.Context) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	switch strings.ToLower(c.Transport) {
 	case "stdio", "":
 		if len(c.Command) == 0 {
+			c.mu.Unlock()
 			return fmt.Errorf("mcp %s: empty command", c.Name)
 		}
-		cmd := exec.CommandContext(ctx, c.Command[0], c.Command[1:]...)
-		cmd.Env = append(cmd.Environ(), c.Env...)
+		procCtx, cancel := context.WithCancel(context.Background())
+		c.procCancel = cancel
+		cmd := exec.CommandContext(procCtx, c.Command[0], c.Command[1:]...)
+		cmd.Env = append(os.Environ(), c.Env...)
 		stdin, err := cmd.StdinPipe()
 		if err != nil {
+			cancel()
+			c.mu.Unlock()
 			return err
 		}
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
+			cancel()
+			c.mu.Unlock()
 			return err
 		}
+		cmd.Stderr = io.Discard
 		if err := cmd.Start(); err != nil {
+			cancel()
+			c.mu.Unlock()
 			return err
 		}
 		c.cmd = cmd
 		c.stdin = stdin
 		c.stdout = bufio.NewReader(stdout)
+		go c.readLoop()
 	case "http":
 		if c.URL == "" {
+			c.mu.Unlock()
 			return fmt.Errorf("mcp %s: empty url", c.Name)
 		}
 	default:
+		c.mu.Unlock()
 		return fmt.Errorf("mcp %s: unknown transport %q", c.Name, c.Transport)
 	}
+	c.mu.Unlock()
 
-	if _, err := c.callLocked(ctx, "initialize", map[string]any{
+	handshake, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if _, err := c.call(handshake, "initialize", map[string]any{
 		"protocolVersion": "2024-11-05",
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "harnix", "version": "0.1.0"},
 	}); err != nil {
 		return fmt.Errorf("mcp initialize: %w", err)
 	}
-	_ = c.notifyLocked(ctx, "notifications/initialized", map[string]any{})
-
-	raw, err := c.callLocked(ctx, "tools/list", map[string]any{})
+	_ = c.notify(handshake, "notifications/initialized", map[string]any{})
+	raw, err := c.call(handshake, "tools/list", map[string]any{})
 	if err != nil {
 		return fmt.Errorf("mcp tools/list: %w", err)
 	}
@@ -134,23 +146,56 @@ func (c *MCPClient) Connect(ctx context.Context) error {
 	if err := json.Unmarshal(raw, &list); err != nil {
 		return err
 	}
+	c.mu.Lock()
 	c.tools = nil
 	for _, t := range list.Tools {
-		c.tools = append(c.tools, ToolDesc{
-			Name: t.Name, Description: t.Description, Parameters: t.InputSchema, Source: "mcp:" + c.Name,
-		})
+		c.tools = append(c.tools, ToolDesc{Name: t.Name, Description: t.Description, Parameters: t.InputSchema, Source: "mcp:" + c.Name})
 		c.schemas[t.Name] = t.InputSchema
 	}
 	c.lazy = len(c.tools) > lazyToolThreshold
+	c.mu.Unlock()
 	return nil
 }
 
-// Close shuts down the transport.
+func (c *MCPClient) readLoop() {
+	for {
+		c.mu.Lock()
+		closed := c.closed
+		r := c.stdout
+		c.mu.Unlock()
+		if closed || r == nil {
+			return
+		}
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			return
+		}
+		var resp jsonRPCResponse
+		if err := json.Unmarshal(line, &resp); err != nil {
+			continue
+		}
+		if resp.Method != "" && strings.HasPrefix(resp.Method, "notifications/") {
+			continue // async notification — ignore
+		}
+		c.mu.Lock()
+		ch := c.pending[resp.ID]
+		delete(c.pending, resp.ID)
+		c.mu.Unlock()
+		if ch != nil {
+			ch <- resp
+		}
+	}
+}
+
 func (c *MCPClient) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.closed = true
 	if c.stdin != nil {
 		_ = c.stdin.Close()
+	}
+	if c.procCancel != nil {
+		c.procCancel()
 	}
 	if c.cmd != nil && c.cmd.Process != nil {
 		_ = c.cmd.Process.Kill()
@@ -159,8 +204,6 @@ func (c *MCPClient) Close() error {
 	return nil
 }
 
-// Specs returns provider tool specs. When lazy, only exposes tool_search
-// plus already-resolved tools.
 func (c *MCPClient) Specs() []provider.ToolSpec {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -172,20 +215,46 @@ func (c *MCPClient) Specs() []provider.ToolSpec {
 		return out
 	}
 	out := []provider.ToolSpec{{
-		Name:        "tool_search",
-		Description: fmt.Sprintf("Search %d MCP tools from %s by keyword; returns matching tool schemas to call next.", len(c.tools), c.Name),
+		Name: "tool_search",
+		Description: fmt.Sprintf("Search %d MCP tools from %s by keyword; activates matching schemas.", len(c.tools), c.Name),
 		Parameters: map[string]any{
 			"type": "object",
-			"properties": map[string]any{
-				"query": map[string]any{"type": "string"},
-			},
+			"properties": map[string]any{"query": map[string]any{"type": "string"}},
 			"required": []string{"query"},
 		},
 	}}
+	for _, sp := range c.activated {
+		out = append(out, sp)
+	}
 	return out
 }
 
-// ToolSearch finds tools by keyword and returns their full schemas (lazy path).
+func (c *MCPClient) ActivateTools(names []string) []provider.ToolSpec {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []provider.ToolSpec
+	for _, name := range names {
+		for _, t := range c.tools {
+			if t.Name == name {
+				sp := provider.ToolSpec{Name: t.Name, Description: t.Description, Parameters: t.Parameters}
+				c.activated[name] = sp
+				out = append(out, sp)
+			}
+		}
+	}
+	return out
+}
+
+func (c *MCPClient) ActivatedSpecs() []provider.ToolSpec {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]provider.ToolSpec, 0, len(c.activated))
+	for _, sp := range c.activated {
+		out = append(out, sp)
+	}
+	return out
+}
+
 func (c *MCPClient) ToolSearch(query string) []ToolDesc {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -199,14 +268,12 @@ func (c *MCPClient) ToolSearch(query string) []ToolDesc {
 	return out
 }
 
-// IsLazy reports deferred schema mode.
 func (c *MCPClient) IsLazy() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.lazy
 }
 
-// Tools returns discovered tool descriptors.
 func (c *MCPClient) Tools() []ToolDesc {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -215,13 +282,8 @@ func (c *MCPClient) Tools() []ToolDesc {
 	return out
 }
 
-// CallTool invokes tools/call.
 func (c *MCPClient) CallTool(ctx context.Context, name string, args map[string]any) (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	raw, err := c.callLocked(ctx, "tools/call", map[string]any{
-		"name": name, "arguments": args,
-	})
+	raw, err := c.call(ctx, "tools/call", map[string]any{"name": name, "arguments": args})
 	if err != nil {
 		return "", err
 	}
@@ -236,8 +298,8 @@ func (c *MCPClient) CallTool(ctx context.Context, name string, args map[string]a
 		return string(raw), nil
 	}
 	var b strings.Builder
-	for _, c := range res.Content {
-		b.WriteString(c.Text)
+	for _, part := range res.Content {
+		b.WriteString(part.Text)
 	}
 	out := b.String()
 	if res.IsError {
@@ -246,45 +308,66 @@ func (c *MCPClient) CallTool(ctx context.Context, name string, args map[string]a
 	return out, nil
 }
 
-func (c *MCPClient) callLocked(ctx context.Context, method string, params any) (json.RawMessage, error) {
+// call sends a JSON-RPC request without holding mu while waiting for the reply
+// (readLoop needs mu to deliver into pending).
+func (c *MCPClient) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	id := c.idSeq.Add(1)
 	req := jsonRPCRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params}
 	raw, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
 	}
-	if strings.ToLower(c.Transport) == "http" {
+	c.mu.Lock()
+	transport := strings.ToLower(c.Transport)
+	stdin := c.stdin
+	if transport == "http" {
+		c.mu.Unlock()
 		return c.httpCall(ctx, raw)
 	}
-	if _, err := c.stdin.Write(append(raw, '\n')); err != nil {
+	ch := make(chan jsonRPCResponse, 1)
+	c.pending[id] = ch
+	c.mu.Unlock()
+	if stdin == nil {
+		return nil, fmt.Errorf("mcp not connected")
+	}
+	if _, err := stdin.Write(append(raw, '\n')); err != nil {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
 		return nil, err
 	}
-	line, err := c.stdout.ReadBytes('\n')
-	if err != nil {
-		return nil, err
+	select {
+	case <-ctx.Done():
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+		return nil, ctx.Err()
+	case resp := <-ch:
+		if resp.Error != nil {
+			return nil, fmt.Errorf("rpc %s: %s", method, resp.Error.Message)
+		}
+		return resp.Result, nil
 	}
-	var resp jsonRPCResponse
-	if err := json.Unmarshal(line, &resp); err != nil {
-		return nil, err
-	}
-	if resp.Error != nil {
-		return nil, fmt.Errorf("rpc %s: %s", method, resp.Error.Message)
-	}
-	return resp.Result, nil
 }
 
-func (c *MCPClient) notifyLocked(ctx context.Context, method string, params any) error {
-	_ = ctx
+func (c *MCPClient) notify(ctx context.Context, method string, params any) error {
 	req := map[string]any{"jsonrpc": "2.0", "method": method, "params": params}
 	raw, err := json.Marshal(req)
 	if err != nil {
 		return err
 	}
-	if strings.ToLower(c.Transport) == "http" {
+	c.mu.Lock()
+	transport := strings.ToLower(c.Transport)
+	stdin := c.stdin
+	c.mu.Unlock()
+	if transport == "http" {
 		_, err := c.httpCall(ctx, raw)
 		return err
 	}
-	_, err = c.stdin.Write(append(raw, '\n'))
+	if stdin == nil {
+		return fmt.Errorf("mcp not connected")
+	}
+	_, err = stdin.Write(append(raw, '\n'))
 	return err
 }
 
@@ -310,7 +393,6 @@ func (c *MCPClient) httpCall(ctx context.Context, body []byte) (json.RawMessage,
 	if err != nil {
 		return nil, err
 	}
-	// Streamable HTTP may return SSE; take first data payload.
 	payload := data
 	if bytes.Contains(data, []byte("data: ")) {
 		for _, line := range bytes.Split(data, []byte("\n")) {
@@ -322,17 +404,10 @@ func (c *MCPClient) httpCall(ctx context.Context, body []byte) (json.RawMessage,
 	}
 	var rpc jsonRPCResponse
 	if err := json.Unmarshal(payload, &rpc); err != nil {
-		return nil, fmt.Errorf("http mcp decode: %w (%s)", err, truncate(string(payload), 200))
+		return nil, fmt.Errorf("http mcp decode: %w", err)
 	}
 	if rpc.Error != nil {
 		return nil, fmt.Errorf("rpc: %s", rpc.Error.Message)
 	}
 	return rpc.Result, nil
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }

@@ -2,9 +2,11 @@
 package tools
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -28,6 +30,7 @@ type Result struct {
 	RawBytes     int    `json:"raw_bytes"`
 	ContextBytes int    `json:"context_bytes"`
 	BlobPath     string `json:"blob_path,omitempty"`
+	BlobHash     string `json:"blob_hash,omitempty"`
 	Spilled      bool   `json:"spilled"`
 }
 
@@ -40,6 +43,7 @@ type Registry struct {
 	BlobDir  string
 	Policy   config.ToolPolicy
 	Ask      AskFunc
+	AutoYes  bool
 	SpillMax int // bytes before spill; default 4KiB
 }
 
@@ -84,10 +88,11 @@ func (r *Registry) Specs() []provider.ToolSpec {
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"path":    map[string]any{"type": "string"},
-					"patch":   map[string]any{"type": "string", "description": "Unified diff or full content"},
-					"create":  map[string]any{"type": "boolean"},
-					"content": map[string]any{"type": "string"},
+					"path":      map[string]any{"type": "string"},
+					"patch":     map[string]any{"type": "string", "description": "Unified diff or full content"},
+					"create":    map[string]any{"type": "boolean"},
+					"overwrite": map[string]any{"type": "boolean"},
+					"content":   map[string]any{"type": "string"},
 				},
 				"required": []string{"path"},
 			},
@@ -124,7 +129,6 @@ func (r *Registry) Decide(name string) Decision {
 			return DecisionAllow
 		}
 	}
-	// Default deny unknown tools; allow listed kernel if policy empty.
 	if len(r.Policy.Allow) == 0 && len(r.Policy.Deny) == 0 && len(r.Policy.Ask) == 0 {
 		switch name {
 		case "shell", "read", "patch", "search":
@@ -143,7 +147,7 @@ func matchGlob(pattern, name string) bool {
 func (r *Registry) Execute(ctx context.Context, call provider.ToolCall) Result {
 	dec := r.Decide(call.Name)
 	if dec == DecisionDeny {
-		return Result{Error: fmt.Sprintf("tool %q denied by policy", call.Name), ContextBytes: 0}
+		return Result{Error: fmt.Sprintf("tool %q denied by policy", call.Name)}
 	}
 	var args map[string]any
 	if call.Arguments != "" {
@@ -155,7 +159,15 @@ func (r *Registry) Execute(ctx context.Context, call provider.ToolCall) Result {
 		args = map[string]any{}
 	}
 	if dec == DecisionAsk {
-		if r.Ask == nil || !r.Ask(call.Name, args) {
+		allowed := false
+		if r.AutoYes {
+			allowed = true
+		} else if r.Ask != nil {
+			allowed = r.Ask(call.Name, args)
+		} else {
+			return Result{Error: fmt.Sprintf("tool %q requires confirmation (ask policy); re-run with --yes or attach a TTY", call.Name)}
+		}
+		if !allowed {
 			return Result{Error: fmt.Sprintf("tool %q declined by user", call.Name)}
 		}
 	}
@@ -184,12 +196,15 @@ func (r *Registry) Execute(ctx context.Context, call provider.ToolCall) Result {
 	return res
 }
 
-// ExternalSpecs converts connect-layer tool descriptors into provider specs.
-func ExternalSpecs(name, desc string, params map[string]any) provider.ToolSpec {
-	if params == nil {
-		params = map[string]any{"type": "object", "properties": map[string]any{}}
+// DefaultTTYAsk prompts on stdin for y/N confirmation.
+func DefaultTTYAsk(name string, args map[string]any) bool {
+	fmt.Fprintf(os.Stderr, "\nallow tool %s %v ? [y/N] ", name, args)
+	sc := bufio.NewScanner(os.Stdin)
+	if !sc.Scan() {
+		return false
 	}
-	return provider.ToolSpec{Name: name, Description: desc, Parameters: params}
+	ans := strings.TrimSpace(strings.ToLower(sc.Text()))
+	return ans == "y" || ans == "yes"
 }
 
 // StringArg extracts a string from args.

@@ -46,13 +46,46 @@ func TestDetectProviderEnv(t *testing.T) {
 	os.Unsetenv("GOOGLE_API_KEY")
 	os.Unsetenv("OPENROUTER_API_KEY")
 	os.Unsetenv("XAI_API_KEY")
-	name, _, model := DetectProviderEnv()
-	if name != "mock" || model != "mock-demo" {
-		t.Fatalf("expected mock fallback, got %s/%s", name, model)
+	d := DetectProviderEnv()
+	if d.Name != "mock" || d.Model != "mock-demo" {
+		t.Fatalf("expected mock fallback, got %+v", d)
 	}
-	t.Setenv("ANTHROPIC_API_KEY", "sk-ant")
-	name, env, model := DetectProviderEnv()
-	if name != "anthropic" || env != "ANTHROPIC_API_KEY" {
-		t.Fatalf("got %s/%s/%s", name, env, model)
+	t.Setenv("OPENROUTER_API_KEY", "sk-or")
+	d = DetectProviderEnv()
+	if d.Name != "openai" || d.BaseURL != "https://openrouter.ai/api/v1" || d.Model == "gpt-4o-mini" {
+		t.Fatalf("openrouter misdetected: %+v", d)
 	}
+	os.Unsetenv("OPENROUTER_API_KEY")
+	t.Setenv("XAI_API_KEY", "xai")
+	d = DetectProviderEnv()
+	if d.BaseURL != "https://api.x.ai/v1" {
+		t.Fatalf("xai base: %+v", d)
+	}
+}
+
+func TestWriteMasksSecrets(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "harnix.yaml")
+	cfg := Default()
+	cfg.Provider.Name = "mock"
+	cfg.Model = "mock-demo"
+	cfg.Provider.APIKey = "sk-live-supersecret"
+	if err := cfg.Write(path); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	if string(data) != "" && contains(string(data), "sk-live-supersecret") {
+		t.Fatalf("secret persisted: %s", data)
+	}
+}
+
+func contains(s, sub string) bool {
+	return len(s) >= len(sub) && (s == sub || len(sub) == 0 || (len(s) > 0 && (func() bool {
+		for i := 0; i+len(sub) <= len(s); i++ {
+			if s[i:i+len(sub)] == sub {
+				return true
+			}
+		}
+		return false
+	})()))
 }

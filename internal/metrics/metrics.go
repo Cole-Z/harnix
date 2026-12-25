@@ -113,7 +113,7 @@ func (s *Store) IndexRun(hs *harness.Store, runID string) (*Row, error) {
 	if err != nil {
 		return nil, err
 	}
-	evs, err := hs.LoadEvents(runID)
+	evs, _, err := hs.LoadEvents(runID)
 	if err != nil {
 		return nil, err
 	}
@@ -313,6 +313,13 @@ func ExportJSON(path string, rows []Row) error {
 		return err
 	}
 	return os.WriteFile(path, data, 0o644)
+}
+
+// ExportJSONWriter writes rows as JSON to w.
+func ExportJSONWriter(w interface{ Write([]byte) (int, error) }, rows []Row) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(rows)
 }
 
 // ExportCSV writes rows as CSV.

@@ -105,7 +105,9 @@ func runCmd() *cobra.Command {
 			}
 
 			router := connect.NewToolRouter(cfg)
-			_ = router.ConnectAll(context.Background())
+			if err := router.ConnectAll(context.Background()); err != nil {
+				return exitErr(harness.ExitFail, err)
+			}
 			defer router.Close()
 
 			useJSON := jsonOut
@@ -120,7 +122,6 @@ func runCmd() *cobra.Command {
 				}
 			} else if useTUI {
 				ui = tui.New(cfg.Provider.Name, cfg.Model)
-				ui.VoiceEnabled = useVoice || voiceFile != "" || cfg.Voice.STTProvider != ""
 				listener = ui.Listener()
 			} else {
 				listener = func(ev harness.Event) {
@@ -180,7 +181,7 @@ func runCmd() *cobra.Command {
 			}
 
 			r := <-done
-			if !useJSON && !useTUI && r.st != nil {
+			if !useJSON && r.st != nil {
 				fmt.Fprintf(os.Stderr, "run=%s status=%s exit=%d cost=$%.6f\n",
 					r.st.RunID, r.st.Status, r.code, r.st.TotalCost)
 			}

@@ -13,11 +13,11 @@ import (
 
 // ToolRouter unifies MCP / CLI-agents / subagents / peers under the harness tool contract.
 type ToolRouter struct {
-	mcp     []*MCPClient
-	agents  []*CLIAgent
-	subs    []*Subagent
-	peers   []*A2AClient
-	cfg     *config.Config
+	mcp    []*MCPClient
+	agents []*CLIAgent
+	subs   []*Subagent
+	peers  []*A2AClient
+	cfg    *config.Config
 }
 
 // NewToolRouter builds a router from config (connections are lazy).
@@ -123,21 +123,28 @@ func (r *ToolRouter) Execute(ctx context.Context, call provider.ToolCall) tools.
 	}
 
 	for _, c := range r.mcp {
+		if c.IsLazy() {
+			activated := false
+			for _, sp := range c.ActivatedSpecs() {
+				if sp.Name == call.Name {
+					activated = true
+					break
+				}
+			}
+			if !activated {
+				continue
+			}
+			out, err := c.CallTool(ctx, call.Name, args)
+			if err != nil {
+				return tools.Result{Output: out, Error: err.Error(), RawBytes: len(out), ContextBytes: len(out)}
+			}
+			return tools.Result{Output: out, RawBytes: len(out), ContextBytes: len(out)}
+		}
 		for _, t := range c.Tools() {
 			if t.Name == call.Name {
 				out, err := c.CallTool(ctx, call.Name, args)
 				if err != nil {
 					return tools.Result{Output: out, Error: err.Error(), RawBytes: len(out), ContextBytes: len(out)}
-				}
-				return tools.Result{Output: out, RawBytes: len(out), ContextBytes: len(out)}
-			}
-		}
-		// also check activated
-		for _, sp := range c.ActivatedSpecs() {
-			if sp.Name == call.Name {
-				out, err := c.CallTool(ctx, call.Name, args)
-				if err != nil {
-					return tools.Result{Output: out, Error: err.Error()}
 				}
 				return tools.Result{Output: out, RawBytes: len(out), ContextBytes: len(out)}
 			}

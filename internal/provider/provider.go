@@ -50,11 +50,11 @@ type ToolSpec struct {
 
 // Usage captures normalized token accounting.
 type Usage struct {
-	InputTokens          int `json:"input_tokens"`
-	CachedTokens         int `json:"cached_tokens"`
-	CacheCreationTokens  int `json:"cache_creation_tokens"`
-	OutputTokens         int `json:"output_tokens"`
-	ReasoningTokens      int `json:"reasoning_tokens"`
+	InputTokens         int `json:"input_tokens"`
+	CachedTokens        int `json:"cached_tokens"`
+	CacheCreationTokens int `json:"cache_creation_tokens"`
+	OutputTokens        int `json:"output_tokens"`
+	ReasoningTokens     int `json:"reasoning_tokens"`
 }
 
 // EventType discriminates streaming events.

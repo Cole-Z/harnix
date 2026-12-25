@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Cole-Z/harnix/internal/provider"
 	"github.com/Cole-Z/harnix/internal/secrets"
 )
 
@@ -40,7 +41,7 @@ func SafeRunID(id string) error {
 	if id == "" {
 		return fmt.Errorf("empty run id")
 	}
-	if strings.Contains(id, "..") || strings.ContainsAny(id, `/\`) {
+	if id == "." || strings.Contains(id, ".") || strings.Contains(id, "..") || strings.ContainsAny(id, `/\`) {
 		return fmt.Errorf("invalid run id %q", id)
 	}
 	if filepath.IsAbs(id) {
@@ -81,11 +82,28 @@ func (s *Store) SaveState(st *State) error {
 	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(st, "", "  ")
+	data, err := json.MarshalIndent(redactState(st), "", "  ")
 	if err != nil {
 		return err
 	}
 	return writeFileAtomic(filepath.Join(dir, "state.json"), data, false)
+}
+
+func redactState(st *State) *State {
+	if st == nil {
+		return nil
+	}
+	cp := *st
+	cp.Prompt = secrets.Redact(st.Prompt)
+	cp.LastError = secrets.Redact(st.LastError)
+	if st.Messages != nil {
+		cp.Messages = make([]provider.Message, len(st.Messages))
+		for i, m := range st.Messages {
+			m.Content = secrets.Redact(m.Content)
+			cp.Messages[i] = m
+		}
+	}
+	return &cp
 }
 
 // LoadState loads state.json for a run.

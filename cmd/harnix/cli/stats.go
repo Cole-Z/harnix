@@ -32,6 +32,10 @@ func statsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if len(rows) == 0 && export == "" && !jsonOut {
+				fmt.Println(`no runs yet — try: harnix run --mock "Summarize this repository"`)
+				return nil
+			}
 			toolRows, err := ms.ToolStats()
 			if err != nil {
 				return err

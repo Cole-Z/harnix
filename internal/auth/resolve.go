@@ -1,11 +1,14 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Resolved is the outcome of credential resolution.
@@ -52,6 +55,9 @@ func ResolveAPIKey(providerName, baseURL, existing string) Resolved {
 	// already handled via prov rewrite above.
 
 	if c, ok, err := Get(prov); err == nil && ok {
+		if prov == "google" {
+			c = maybeRefreshGoogle(c)
+		}
 		if key := EffectiveAPIKey(c); key != "" {
 			b := baseURL
 			if b == "" && c.BaseURL != "" {
@@ -71,9 +77,68 @@ func ResolveAPIKey(providerName, baseURL, existing string) Resolved {
 }
 
 // ApplyResolved fills cfg fields when missing.
-func ApplyResolved(providerName, baseURL, apiKey string) (key, url, source string) {
+func ApplyResolved(providerName, baseURL, apiKey string) (key, resolvedURL, source string) {
 	r := ResolveAPIKey(providerName, baseURL, apiKey)
 	return r.APIKey, r.BaseURL, r.Source
+}
+
+// OfficialProviderHost reports whether baseURL is empty or points at the vendor's official API host.
+func OfficialProviderHost(providerName, baseURL string) bool {
+	if strings.TrimSpace(baseURL) == "" {
+		return true
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	switch NormalizeProvider(providerName) {
+	case "openai":
+		return host == "api.openai.com"
+	case "anthropic":
+		return host == "api.anthropic.com"
+	case "google":
+		return host == "generativelanguage.googleapis.com"
+	case "openrouter":
+		return host == "openrouter.ai"
+	case "xai":
+		return host == "api.x.ai"
+	default:
+		return false
+	}
+}
+
+var googleTokenEndpoint = "https://oauth2.googleapis.com/token"
+
+func maybeRefreshGoogle(c Credential) Credential {
+	if c.RefreshToken == "" {
+		return c
+	}
+	if !c.Expiry.IsZero() && time.Now().UTC().Before(c.Expiry.Add(-30*time.Second)) && c.AccessToken != "" {
+		return c
+	}
+	clientID := c.ClientID
+	if clientID == "" {
+		clientID = os.Getenv("GOOGLE_OAUTH_CLIENT_ID")
+	}
+	if clientID == "" {
+		return c
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tr, err := RefreshToken(ctx, googleTokenEndpoint, clientID, "", c.RefreshToken)
+	if err != nil || tr.AccessToken == "" {
+		return c
+	}
+	c.AccessToken = tr.AccessToken
+	if tr.RefreshToken != "" {
+		c.RefreshToken = tr.RefreshToken
+	}
+	if tr.ExpiresIn > 0 {
+		c.Expiry = time.Now().UTC().Add(time.Duration(tr.ExpiresIn) * time.Second)
+	}
+	_ = Put(c)
+	return c
 }
 
 type adcFile struct {

@@ -25,7 +25,7 @@ type LoginOptions struct {
 	HTTPClient    *http.Client
 	APIKey        string // non-interactive / tests
 	OpenBrowserFn func(string) error
-	ListenFn      func(context.Context) (string, <-chan CallbackResult, func() error, error)
+	ListenFn      func(context.Context, string) (string, <-chan CallbackResult, func() error, error)
 	ExchangeFn    func(context.Context, string, string, string, string, string, string) (*TokenResponse, error)
 }
 
@@ -50,11 +50,11 @@ func (o *LoginOptions) open(url string) error {
 	return OpenBrowser(url)
 }
 
-func (o *LoginOptions) listen(ctx context.Context) (string, <-chan CallbackResult, func() error, error) {
+func (o *LoginOptions) listen(ctx context.Context, state string) (string, <-chan CallbackResult, func() error, error) {
 	if o.ListenFn != nil {
-		return o.ListenFn(ctx)
+		return o.ListenFn(ctx, state)
 	}
-	return ListenCallback(ctx)
+	return ListenCallback(ctx, state)
 }
 
 func (o *LoginOptions) exchange(ctx context.Context, tokenURL, clientID, clientSecret, code, redirectURI, verifier string) (*TokenResponse, error) {
@@ -80,6 +80,13 @@ func Login(ctx context.Context, opts LoginOptions) (Credential, error) {
 		}
 		return Credential{}, fmt.Errorf("unknown provider %q (supported: openai, anthropic, xai, openrouter, google, or configured oauth.*)", opts.Provider)
 	}
+}
+
+func (o *LoginOptions) httpClient() *http.Client {
+	if o.HTTPClient != nil {
+		return o.HTTPClient
+	}
+	return http.DefaultClient
 }
 
 func loginAPIKeyBrowser(ctx context.Context, opts LoginOptions, prov string) (Credential, error) {
@@ -138,7 +145,7 @@ func loginOpenRouter(ctx context.Context, opts LoginOptions) (Credential, error)
 	if err != nil {
 		return Credential{}, err
 	}
-	redirect, ch, shutdown, err := opts.listen(ctx)
+	redirect, ch, shutdown, err := opts.listen(ctx, state)
 	if err != nil {
 		return Credential{}, err
 	}
@@ -230,7 +237,7 @@ func loginGoogle(ctx context.Context, opts LoginOptions) (Credential, error) {
 	if err != nil {
 		return Credential{}, err
 	}
-	redirect, ch, shutdown, err := opts.listen(ctx)
+	redirect, ch, shutdown, err := opts.listen(ctx, state)
 	if err != nil {
 		return Credential{}, err
 	}
@@ -273,6 +280,7 @@ func loginGoogle(ctx context.Context, opts LoginOptions) (Credential, error) {
 		AccessToken:  tr.AccessToken,
 		RefreshToken: tr.RefreshToken,
 		TokenType:    tr.TokenType,
+		ClientID:     clientID,
 		Method:       "oauth",
 		UpdatedAt:    time.Now().UTC(),
 	}
@@ -287,6 +295,9 @@ func loginGoogle(ctx context.Context, opts LoginOptions) (Credential, error) {
 }
 
 func loginGenericOAuth(ctx context.Context, opts LoginOptions, cfg config.OAuthProvider) (Credential, error) {
+	if cfg.DeviceURL != "" {
+		return loginDeviceFlow(ctx, opts, cfg)
+	}
 	if cfg.ClientID == "" || cfg.AuthURL == "" || cfg.TokenURL == "" {
 		return Credential{}, fmt.Errorf("oauth.%s requires auth_url, token_url, and client_id", cfg.Name)
 	}
@@ -299,7 +310,7 @@ func loginGenericOAuth(ctx context.Context, opts LoginOptions, cfg config.OAuthP
 	if err != nil {
 		return Credential{}, err
 	}
-	redirect, ch, shutdown, err := opts.listen(ctx)
+	redirect, ch, shutdown, err := opts.listen(ctx, state)
 	if err != nil {
 		return Credential{}, err
 	}
@@ -345,6 +356,50 @@ func loginGenericOAuth(ctx context.Context, opts LoginOptions, cfg config.OAuthP
 		return Credential{}, err
 	}
 	fmt.Fprintf(opts.out(), "Saved OAuth credentials for %s.\n", c.Provider)
+	return c, nil
+}
+
+func loginDeviceFlow(ctx context.Context, opts LoginOptions, cfg config.OAuthProvider) (Credential, error) {
+	if cfg.ClientID == "" || cfg.TokenURL == "" || cfg.DeviceURL == "" {
+		return Credential{}, fmt.Errorf("oauth.%s device flow requires device_url, token_url, and client_id", cfg.Name)
+	}
+	fmt.Fprintf(opts.out(), "OAuth 2.0 device flow (%s)\n", cfg.Name)
+	da, err := RequestDeviceCode(ctx, opts.httpClient(), cfg.DeviceURL, cfg.ClientID, cfg.ClientSecret, cfg.Scopes)
+	if err != nil {
+		return Credential{}, err
+	}
+	verify := da.VerificationURIComplete
+	if verify == "" {
+		verify = da.VerificationURI
+	}
+	fmt.Fprintf(opts.out(), "Enter code %s at %s\n", da.UserCode, da.VerificationURI)
+	if verify != "" && !opts.NoBrowser {
+		if err := opts.open(verify); err != nil {
+			fmt.Fprintf(opts.out(), "Open manually: %s\n", verify)
+		}
+	} else if verify != "" {
+		fmt.Fprintf(opts.out(), "Open: %s\n", verify)
+	}
+	tr, err := PollDeviceToken(ctx, opts.httpClient(), cfg.TokenURL, cfg.ClientID, cfg.ClientSecret, da)
+	if err != nil {
+		return Credential{}, err
+	}
+	c := Credential{
+		Provider:     NormalizeProvider(cfg.Name),
+		AccessToken:  tr.AccessToken,
+		RefreshToken: tr.RefreshToken,
+		APIKey:       tr.APIKey,
+		TokenType:    tr.TokenType,
+		Method:       "device",
+		UpdatedAt:    time.Now().UTC(),
+	}
+	if tr.ExpiresIn > 0 {
+		c.Expiry = time.Now().UTC().Add(time.Duration(tr.ExpiresIn) * time.Second)
+	}
+	if err := Put(c); err != nil {
+		return Credential{}, err
+	}
+	fmt.Fprintf(opts.out(), "Saved device-flow credentials for %s.\n", c.Provider)
 	return c, nil
 }
 

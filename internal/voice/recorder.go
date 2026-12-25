@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -23,7 +22,7 @@ type RecorderBackend struct {
 }
 
 // DetectRecorder finds an available OS-native recorder CLI.
-// preferred may be "auto", "sox", "ffmpeg", "arecord", or "mock".
+// preferred may be "auto", "sox", "ffmpeg", "arecord", "windows", or "mock".
 func DetectRecorder(preferred string) (RecorderBackend, error) {
 	preferred = strings.ToLower(strings.TrimSpace(preferred))
 	if preferred == "" {
@@ -97,14 +96,58 @@ func recorderCandidates() []RecorderBackend {
 			return []string{"-q", "-f", "S16_LE", "-r", "16000", "-c", "1", out}
 		},
 	}
+	winNative := windowsNativeBackend()
 	switch runtime.GOOS {
 	case "windows":
-		return []RecorderBackend{ffmpeg, sox, soxAlt}
+		return []RecorderBackend{ffmpeg, sox, soxAlt, winNative}
 	case "darwin":
 		return []RecorderBackend{sox, soxAlt, ffmpeg}
 	default:
 		return []RecorderBackend{sox, soxAlt, arecord, ffmpeg}
 	}
+}
+
+// windowsNativeBackend records via PowerShell + WinMM MCI (no extra install).
+func windowsNativeBackend() RecorderBackend {
+	cmd := "powershell"
+	if runtime.GOOS == "windows" {
+		if _, err := exec.LookPath("powershell"); err != nil {
+			if _, err2 := exec.LookPath("pwsh"); err2 == nil {
+				cmd = "pwsh"
+			}
+		}
+	}
+	return RecorderBackend{
+		Name:    "windows",
+		Command: cmd,
+		Args: func(out string) []string {
+			// Args are completed in Record() with the stop-file path.
+			return []string{"-NoProfile", "-NonInteractive", "-Command", windowsRecordScript(out, out+".stop")}
+		},
+	}
+}
+
+func windowsRecordScript(outWav, stopFile string) string {
+	// Escape single quotes for PowerShell single-quoted strings.
+	esc := func(s string) string { return strings.ReplaceAll(s, "'", "''") }
+	return fmt.Sprintf(`
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @"
+using System.Runtime.InteropServices;
+using System.Text;
+public static class HarnixMci {
+  [DllImport("winmm.dll", CharSet=CharSet.Auto)]
+  public static extern int mciSendString(string lpstrCommand, StringBuilder lpstrReturnString, int uReturnLength, System.IntPtr hwndCallback);
+}
+"@
+[void][HarnixMci]::mciSendString('open new type waveaudio alias harnixrec', $null, 0, [IntPtr]::Zero)
+[void][HarnixMci]::mciSendString('set harnixrec bitspersample 16 channels 1 samplespersec 16000', $null, 0, [IntPtr]::Zero)
+[void][HarnixMci]::mciSendString('record harnixrec', $null, 0, [IntPtr]::Zero)
+while (-not (Test-Path -LiteralPath '%s')) { Start-Sleep -Milliseconds 80 }
+[void][HarnixMci]::mciSendString('stop harnixrec', $null, 0, [IntPtr]::Zero)
+[void][HarnixMci]::mciSendString(('save harnixrec "{0}"' -f '%s'), $null, 0, [IntPtr]::Zero)
+[void][HarnixMci]::mciSendString('close harnixrec', $null, 0, [IntPtr]::Zero)
+`, esc(stopFile), esc(outWav))
 }
 
 // RecordOptions configures a capture session.
@@ -136,7 +179,13 @@ func Record(ctx context.Context, opts RecordOptions) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, fmt.Sprintf("harnix-voice-%d.wav", time.Now().UnixNano()))
+	tmp, err := os.CreateTemp(dir, "harnix-voice-*.wav")
+	if err != nil {
+		return "", err
+	}
+	path := tmp.Name()
+	_ = tmp.Chmod(0o600)
+	_ = tmp.Close()
 
 	if opts.Backend.Name == "mock" || opts.Backend.Command == "" {
 		data := opts.MockAudio
@@ -156,7 +205,11 @@ func Record(ctx context.Context, opts RecordOptions) (string, error) {
 		return path, nil
 	}
 
+	stopFile := path + ".stop"
 	args := opts.Backend.Args(path)
+	if opts.Backend.Name == "windows" {
+		args = []string{"-NoProfile", "-NonInteractive", "-Command", windowsRecordScript(path, stopFile)}
+	}
 	cmd := exec.CommandContext(ctx, opts.Backend.Command, args...)
 	cmd.Stderr = io.Discard
 	if err := cmd.Start(); err != nil {
@@ -170,22 +223,38 @@ func Record(ctx context.Context, opts RecordOptions) (string, error) {
 
 	_ = waitEnterOrTimeout(ctx, in, opts.MaxSecs)
 
-	// Signal stop — Interrupt then Kill (Windows has no graceful Interrupt for console children).
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	if runtime.GOOS == "windows" {
-		_ = cmd.Process.Kill()
+	var waitErr error
+	if opts.Backend.Name == "windows" {
+		_ = os.WriteFile(stopFile, []byte("stop"), 0o600)
+		select {
+		case waitErr = <-done:
+		case <-time.After(4 * time.Second):
+			_ = cmd.Process.Kill()
+			waitErr = <-done
+		}
+		_ = os.Remove(stopFile)
 	} else {
-		_ = cmd.Process.Signal(os.Interrupt)
-	}
-	select {
-	case <-done:
-	case <-time.After(1500 * time.Millisecond):
-		_ = cmd.Process.Kill()
-		<-done
+		// Signal stop — Interrupt then Kill (Windows ffmpeg has no graceful Interrupt).
+		if runtime.GOOS == "windows" {
+			_ = cmd.Process.Kill()
+		} else {
+			_ = cmd.Process.Signal(os.Interrupt)
+		}
+		select {
+		case waitErr = <-done:
+		case <-time.After(1500 * time.Millisecond):
+			_ = cmd.Process.Kill()
+			waitErr = <-done
+		}
 	}
 	fmt.Fprintln(out, "⏹  stopped")
-	if st, err := os.Stat(path); err != nil || st.Size() == 0 {
+	st, statErr := os.Stat(path)
+	if statErr != nil || st.Size() == 0 {
+		if waitErr != nil {
+			return "", fmt.Errorf("recording failed: %v", waitErr)
+		}
 		return "", fmt.Errorf("recording produced no audio (is a microphone available?)")
 	}
 	return path, nil
@@ -193,10 +262,15 @@ func Record(ctx context.Context, opts RecordOptions) (string, error) {
 
 func waitEnterOrTimeout(ctx context.Context, in io.Reader, maxSecs int) error {
 	enter := make(chan struct{}, 1)
+	done := make(chan struct{})
+	defer close(done)
 	go func() {
 		sc := bufio.NewScanner(in)
 		_ = sc.Scan()
-		enter <- struct{}{}
+		select {
+		case enter <- struct{}{}:
+		case <-done:
+		}
 	}()
 	var timer <-chan time.Time
 	if maxSecs > 0 {

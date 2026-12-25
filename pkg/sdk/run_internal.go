@@ -142,7 +142,7 @@ func (b *bridgeProvider) ChatStream(ctx context.Context, req provider.ChatReques
 				pe.Usage = &provider.Usage{
 					InputTokens: ev.Usage.InputTokens, CachedTokens: ev.Usage.CachedTokens,
 					CacheCreationTokens: ev.Usage.CacheCreationTokens,
-					OutputTokens: ev.Usage.OutputTokens, ReasoningTokens: ev.Usage.ReasoningTokens,
+					OutputTokens:        ev.Usage.OutputTokens, ReasoningTokens: ev.Usage.ReasoningTokens,
 				}
 			}
 			select {
@@ -192,7 +192,7 @@ func (m *mockAdapter) Chat(ctx context.Context, model string, messages []Message
 				se.Usage = &Usage{
 					InputTokens: ev.Usage.InputTokens, CachedTokens: ev.Usage.CachedTokens,
 					CacheCreationTokens: ev.Usage.CacheCreationTokens,
-					OutputTokens: ev.Usage.OutputTokens, ReasoningTokens: ev.Usage.ReasoningTokens,
+					OutputTokens:        ev.Usage.OutputTokens, ReasoningTokens: ev.Usage.ReasoningTokens,
 				}
 			}
 			select {

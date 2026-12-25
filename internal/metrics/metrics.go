@@ -45,11 +45,11 @@ type Row struct {
 
 // ToolStat aggregates per-tool counts.
 type ToolStat struct {
-	Tool       string `json:"tool"`
-	Calls      int    `json:"calls"`
-	Errors     int    `json:"errors"`
-	RawBytes   int64  `json:"raw_bytes"`
-	ContextBytes int64 `json:"context_bytes"`
+	Tool         string `json:"tool"`
+	Calls        int    `json:"calls"`
+	Errors       int    `json:"errors"`
+	RawBytes     int64  `json:"raw_bytes"`
+	ContextBytes int64  `json:"context_bytes"`
 }
 
 // Open opens (or creates) the metrics database.

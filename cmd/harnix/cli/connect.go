@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
+	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 
 	"github.com/Cole-Z/harnix/internal/config"
@@ -140,6 +142,7 @@ func serveCmd() *cobra.Command {
 		addr    string
 		profile string
 		useMock bool
+		token   string
 	)
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -156,6 +159,23 @@ func serveCmd() *cobra.Command {
 			if profile == "" {
 				profile = cfg.Provider.Name + "/" + cfg.Model
 			}
+			explicit := strings.TrimSpace(token)
+			if explicit == "" {
+				explicit = strings.TrimSpace(os.Getenv("HARNIX_SERVE_TOKEN"))
+			}
+			loopback := connect.AddrIsLoopback(addr)
+			if !loopback && explicit == "" {
+				return fmt.Errorf("non-loopback --addr requires --token or HARNIX_SERVE_TOKEN")
+			}
+			serveToken := explicit
+			generated := false
+			if serveToken == "" {
+				serveToken, err = connect.NewServeToken()
+				if err != nil {
+					return err
+				}
+				generated = true
+			}
 			runFn := func(ctx context.Context, task string, meta map[string]any) (any, error) {
 				_ = meta
 				prov, err := provider.New(provider.Config{
@@ -167,7 +187,10 @@ func serveCmd() *cobra.Command {
 				}
 				wd := workDirFrom(cfg)
 				reg := tools.NewRegistry(wd, harnixDirFrom(cfg)+"/blobs", cfg.Tools)
-				reg.AutoYes = true
+				reg.AutoYes = yesFlag
+				if !yesFlag && isatty.IsTerminal(os.Stdin.Fd()) {
+					reg.Ask = tools.DefaultTTYAsk
+				}
 				h, err := harness.New(harness.Options{
 					WorkDir: wd, HarnixDir: harnixDirFrom(cfg), Config: cfg,
 					Provider: prov, Model: cfg.Model, Tools: reg,
@@ -182,6 +205,10 @@ func serveCmd() *cobra.Command {
 				}, nil
 			}
 			srv := connect.NewServer(addr, profile, runFn)
+			srv.Token = serveToken
+			if generated {
+				fmt.Fprintf(os.Stderr, "harnix serve token=%s\n", serveToken)
+			}
 			fmt.Fprintf(os.Stderr, "harnix serve profile=%s addr=%s\n", profile, addr)
 			return srv.Start(cmd.Context())
 		},
@@ -189,5 +216,6 @@ func serveCmd() *cobra.Command {
 	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:7420", "listen address")
 	cmd.Flags().StringVar(&profile, "profile", "", "profile name")
 	cmd.Flags().BoolVar(&useMock, "mock", false, "serve with mock provider")
+	cmd.Flags().StringVar(&token, "token", "", "bearer token (or HARNIX_SERVE_TOKEN); auto-generated on loopback")
 	return cmd
 }

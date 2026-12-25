@@ -1,7 +1,7 @@
 # harnix
 
 [![CI](https://github.com/Cole-Z/harnix/actions/workflows/ci.yml/badge.svg)](https://github.com/Cole-Z/harnix/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/badge/Go-1.24+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![CGO](https://img.shields.io/badge/CGO-disabled-success)](https://github.com/Cole-Z/harnix)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)](https://github.com/Cole-Z/harnix)
@@ -15,11 +15,15 @@
 One static binary. Deterministic budgets. Local metrics. MCP + CLI-agent + A2A bridges. Zero API keys required to demo.
 
 ```bash
-harnix auth login openai          # browser-assisted API key
-harnix auth login openrouter      # OAuth 2.0 PKCE (automatic key exchange)
-harnix run --mock "What is this repo?"
-harnix run --voice                # dictate → STT → run
-harnix trace latest && harnix replay latest
+harnix run --mock "Summarize this repository"
+```
+
+**For vibe coders** — three commands, zero API keys:
+
+```bash
+harnix run --mock "Summarize this repository"
+harnix replay latest
+harnix stats
 ```
 
 ---
@@ -41,21 +45,6 @@ Most agent “frameworks” ship a kitchen sink. Harnix is the opposite: a **sma
 <p align="center">
   <img src="docs/assets/architecture.svg" alt="harnix architecture diagram" width="100%"/>
 </p>
-
-```mermaid
-flowchart LR
-  CLI[harnix CLI / SDK] --> H[Harness state machine]
-  H --> P[Provider stream]
-  P --> OAI[openai-compatible]
-  P --> ANT[anthropic]
-  P --> GEM[google]
-  P --> MOCK[mock]
-  H --> R[Unified tool router]
-  R --> T[shell / read / patch / search]
-  R --> MCP[MCP / CLI-agent / A2A]
-  H --> CK[events.jsonl + state.json]
-  H --> M[metrics.db / OTLP]
-```
 
 **Loop:** `Model → Tool(s) → Policy/Budget → Checkpoint` until done, fail, or trip (exit `3`).  
 Runs are **event-sourced**: every step appends to `events.jsonl`; `harnix replay` folds Seq-ordered events back into state.
@@ -93,7 +82,7 @@ I'll search the workspace for relevant files.
 → search
 ✓ search
 Harnix is a minimal, cross-platform AI agent harness in pure Go. Demo complete.
-run=… status=done exit=0 cost=$0.000086
+run=… status=done exit=0 cost=$0.000105
 
 $ harnix trace latest
 $ harnix replay latest
@@ -107,26 +96,30 @@ doctor finished in 12ms
 
 ## Install
 
-**Go**
+**From source** (works today):
 
 ```bash
-CGO_ENABLED=0 go install github.com/Cole-Z/harnix/cmd/harnix@latest
+git clone https://github.com/Cole-Z/harnix && cd harnix
+CGO_ENABLED=0 go build -o harnix ./cmd/harnix
 ```
 
-**Homebrew** (via goreleaser tap)
+```powershell
+git clone https://github.com/Cole-Z/harnix; cd harnix
+$env:CGO_ENABLED=0; go build -o harnix.exe ./cmd/harnix
+```
+
+**Homebrew, Scoop, and GitHub Releases** ship once `v0.1.0` is tagged. Until then, build from source — those package commands 404 before the first release.
 
 ```bash
+# available after v0.1.0
 brew install Cole-Z/tap/harnix
 ```
 
-**Scoop** (Windows)
-
 ```powershell
+# available after v0.1.0
 scoop bucket add cole-z https://github.com/Cole-Z/scoop-bucket
 scoop install harnix
 ```
-
-**Release binaries** — see [Releases](https://github.com/Cole-Z/harnix/releases) (linux/macOS/windows × amd64/arm64, SHA-256 checksums).
 
 ## CLI
 
@@ -141,7 +134,7 @@ scoop install harnix
 | `harnix diff <a\|prev> <b\|latest>` | Side-by-side run/model comparison |
 | `harnix stats` | Aggregates; `--export json\|csv\|otlp` |
 | `harnix connect` | Probe MCP / CLI-agent / A2A peers |
-| `harnix serve` | Serve a profile over MCP/ACP/A2A |
+| `harnix serve` | Serve a profile over MCP/ACP/A2A (`--token` / `HARNIX_SERVE_TOKEN`) |
 | `harnix doctor` | Health check (keys, auth store, recorder, STT) |
 
 **Run selectors:** `latest` = newest run, `prev` = second-newest.  
@@ -150,7 +143,8 @@ Exit codes: **`0`** done · **`1`** fail · **`2`** config · **`3`** budget/loo
 ## Auth (`harnix auth`)
 
 Credentials live in `~/.config/harnix/auth.json` (`0o700` dir, `0o600` file, atomic rename).  
-Resolution order for `harnix run`: **env var → auth store → Google ADC** (when applicable).
+Resolution order for `harnix run`: **env var → auth store → Google ADC** (when applicable).  
+Stored `auth.json` credentials are sent only to the provider's official API host unless `--trust-config` is set. Custom `provider.base_url` values from a repo `harnix.yaml` do not receive those secrets by default.
 
 | Vendor | Login method | Notes |
 |--------|--------------|-------|
@@ -172,9 +166,9 @@ harnix auth logout openai
 
 Pure Go (`CGO_ENABLED=0`) — shells out to OS recorders, never links C audio libs.
 
-- **Recorder:** auto-detects `sox`/`rec`, `ffmpeg`, or `arecord` (Linux); `sox`/`ffmpeg` (macOS); `ffmpeg` (Windows). Stop with Enter. `--voice-file <path>` skips capture. `--mock` uses a fake recorder + mock STT.
+- **Recorder:** auto-detects `sox`/`rec`, `ffmpeg`, or `arecord` (Linux); `sox`/`ffmpeg` (macOS); `ffmpeg` or Windows native WinMM via PowerShell. Stop with Enter. `--voice-file <path>` skips capture. `--mock` uses a fake recorder + mock STT.
 - **STT:** OpenAI Whisper / `gpt-4o-mini-transcribe`, any OpenAI-compatible `/audio/transcriptions` endpoint (`voice.stt_base_url`), or local `whisper.cpp` / `whisper` CLI (`voice.local_whisper_bin`).
-- **TUI:** press `v` or `ctrl+v` when idle for a push-to-talk indicator.
+- **TUI:** dictation stays on `--voice` / `--voice-file` (the live TUI does not capture audio).
 
 ```bash
 harnix run --voice --mock
@@ -206,13 +200,17 @@ voice:
   # stt_base_url: https://api.openai.com/v1
   # stt_api_key: ${OPENAI_API_KEY}
   # local_whisper_bin: whisper-cli
-  recorder: auto                # auto | sox | ffmpeg | arecord | mock
+  recorder: auto                # auto | sox | ffmpeg | arecord | windows | mock
 # oauth:                        # optional generic / Google PKCE clients
 #   - name: google
 #     auth_url: https://accounts.google.com/o/oauth2/v2/auth
 #     token_url: https://oauth2.googleapis.com/token
 #     client_id: ${GOOGLE_OAUTH_CLIENT_ID}
 #     scopes: ["https://www.googleapis.com/auth/cloud-platform"]
+#   - name: corp
+#     device_url: https://idp.example.com/device
+#     token_url: https://idp.example.com/token
+#     client_id: ${CORP_OAUTH_CLIENT_ID}
 ```
 
 `${ENV_VAR}` expansion is built in. OpenAI-compatible base URLs cover OpenAI, xAI, OpenRouter, Ollama, vLLM, LM Studio.

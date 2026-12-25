@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,7 @@ type Credential struct {
 	TokenType    string    `json:"token_type,omitempty"`
 	Expiry       time.Time `json:"expiry,omitempty"`
 	BaseURL      string    `json:"base_url,omitempty"`
+	ClientID     string    `json:"client_id,omitempty"`
 	Method       string    `json:"method,omitempty"` // api_key | oauth | device | adc
 	UpdatedAt    time.Time `json:"updated_at"`
 }
@@ -39,7 +41,7 @@ type Store struct {
 }
 
 var (
-	storeMu   sync.Mutex
+	storeMu      sync.Mutex
 	pathOverride string
 )
 
@@ -50,22 +52,22 @@ func SetPathOverride(p string) {
 	pathOverride = p
 }
 
-// Dir returns ~/.config/harnix (or override parent).
+// Dir returns ~/.config/harnix (or $XDG_CONFIG_HOME/harnix, or override parent).
+// The path is ~/.config/harnix on every OS so the documented location stays stable.
 func Dir() (string, error) {
 	storeMu.Lock()
 	defer storeMu.Unlock()
 	if pathOverride != "" {
 		return filepath.Dir(pathOverride), nil
 	}
-	cfg, err := os.UserConfigDir()
-	if err != nil {
-		home, herr := os.UserHomeDir()
-		if herr != nil {
-			return "", err
-		}
-		cfg = filepath.Join(home, ".config")
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		return filepath.Join(xdg, "harnix"), nil
 	}
-	return filepath.Join(cfg, "harnix"), nil
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "harnix"), nil
 }
 
 // Path returns the auth.json absolute path.
@@ -153,7 +155,18 @@ func Save(s *Store) error {
 		_ = os.Remove(name)
 		return err
 	}
-	return os.Rename(name, p)
+	if err := os.Rename(name, p); err != nil {
+		// Windows cannot rename over an existing file.
+		if runtime.GOOS == "windows" {
+			_ = os.Remove(p)
+			err = os.Rename(name, p)
+		}
+		if err != nil {
+			_ = os.Remove(name)
+			return err
+		}
+	}
+	return nil
 }
 
 // Put upserts a credential and persists.

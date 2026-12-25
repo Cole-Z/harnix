@@ -1,6 +1,6 @@
 module github.com/Cole-Z/harnix
 
-go 1.24
+go 1.26
 
 require (
 	github.com/charmbracelet/bubbletea v1.2.4

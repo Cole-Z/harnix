@@ -100,7 +100,7 @@ func applySearchReplace(orig, patch string) (string, error) {
 	start := strings.Index(patch, oldMark)
 	mid := strings.Index(patch, midMark)
 	end := strings.Index(patch, newMark)
-	if start < 0 || mid < 0 || end < 0 || !(start < mid && mid < end) {
+	if start < 0 || mid < 0 || end < 0 || start >= mid || mid >= end {
 		return "", fmt.Errorf("invalid search/replace markers")
 	}
 	old := strings.TrimPrefix(patch[start+len(oldMark):mid], "\n")

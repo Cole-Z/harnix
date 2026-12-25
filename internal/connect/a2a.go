@@ -3,11 +3,17 @@ package connect
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +23,7 @@ type A2AClient struct {
 	Name   string
 	URL    string
 	Kind   string
+	Token  string
 	client *http.Client
 	idSeq  atomic.Int64
 }
@@ -37,7 +44,7 @@ func (c *A2AClient) SendTask(ctx context.Context, task string, meta map[string]a
 	method := "message/send"
 	params := any(map[string]any{
 		"message": map[string]any{
-			"role": "user",
+			"role":  "user",
 			"parts": []map[string]any{{"type": "text", "text": task}},
 		},
 		"meta": meta,
@@ -60,6 +67,9 @@ func (c *A2AClient) Call(ctx context.Context, method string, params any) (json.R
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, err
@@ -87,6 +97,7 @@ type HandlerFunc func(ctx context.Context, method string, params json.RawMessage
 type Server struct {
 	Addr    string
 	Profile string
+	Token   string
 	Run     RunFunc
 	Handler HandlerFunc
 
@@ -98,6 +109,90 @@ func NewServer(addr, profile string, run RunFunc) *Server {
 	s := &Server{Addr: addr, Profile: profile, Run: run}
 	s.Handler = s.defaultHandler
 	return s
+}
+
+// NewServeToken returns a random 32-byte hex bearer token.
+func NewServeToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// AddrIsLoopback reports whether addr binds only to loopback.
+func AddrIsLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	host = strings.Trim(host, "[]")
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip != nil {
+		return ip.IsLoopback()
+	}
+	return strings.EqualFold(host, "localhost")
+}
+
+func tokenEqual(got, want string) bool {
+	if want == "" {
+		return false
+	}
+	gh := sha256.Sum256([]byte(got))
+	wh := sha256.Sum256([]byte(want))
+	return subtle.ConstantTimeCompare(gh[:], wh[:]) == 1
+}
+
+func requestHostOK(host string, loopback bool) bool {
+	h := host
+	if hh, _, err := net.SplitHostPort(host); err == nil {
+		h = hh
+	}
+	h = strings.Trim(h, "[]")
+	if !loopback {
+		return h != ""
+	}
+	return h == "127.0.0.1" || strings.EqualFold(h, "localhost") || h == "::1"
+}
+
+func originOK(origin string, loopback bool) bool {
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return requestHostOK(u.Host, loopback)
+}
+
+func (s *Server) guard(w http.ResponseWriter, r *http.Request, requireJSON bool) bool {
+	loopback := AddrIsLoopback(s.Addr)
+	if !requestHostOK(r.Host, loopback) {
+		http.Error(w, "invalid host", http.StatusForbidden)
+		return false
+	}
+	if !originOK(r.Header.Get("Origin"), loopback) {
+		http.Error(w, "invalid origin", http.StatusForbidden)
+		return false
+	}
+	authz := r.Header.Get("Authorization")
+	const prefix = "Bearer "
+	if !strings.HasPrefix(authz, prefix) || !tokenEqual(strings.TrimPrefix(authz, prefix), s.Token) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return false
+	}
+	if requireJSON {
+		ct := r.Header.Get("Content-Type")
+		if ct != "application/json" && !strings.HasPrefix(ct, "application/json;") {
+			http.Error(w, "content-type application/json required", http.StatusUnsupportedMediaType)
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) defaultHandler(ctx context.Context, method string, params json.RawMessage) (any, error) {
@@ -146,18 +241,36 @@ func extractTask(params json.RawMessage) string {
 	return ""
 }
 
-func (s *Server) Start(ctx context.Context) error {
+// Handler returns the guarded HTTP handler used by Start.
+func (s *Server) HTTPHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.serveRPC)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		if !s.guard(w, r, false) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "profile": s.Profile})
 	})
+	return mux
+}
+
+func (s *Server) Start(ctx context.Context) error {
+	if s.Token == "" {
+		return fmt.Errorf("serve token required")
+	}
 	ln, err := net.Listen("tcp", s.Addr)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
-	s.httpSrv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	s.httpSrv = &http.Server{
+		Handler:           s.HTTPHandler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 	s.mu.Unlock()
 	go func() {
 		<-ctx.Done()
@@ -183,6 +296,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 func (s *Server) serveRPC(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.guard(w, r, true) {
 		return
 	}
 	data, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))

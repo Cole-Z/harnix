@@ -11,7 +11,7 @@ import (
 )
 
 func TestSafeRunIDRejectsTraversal(t *testing.T) {
-	bad := []string{"", "../x", "..\\x", "a/b", `a\b`, "/abs", `C:\abs`}
+	bad := []string{"", ".", "..", "../x", "..\\x", "a/b", `a\b`, "/abs", `C:\abs`, "run.id"}
 	for _, id := range bad {
 		if err := SafeRunID(id); err == nil {
 			t.Fatalf("expected reject for %q", id)

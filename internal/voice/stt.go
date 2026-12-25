@@ -159,6 +159,13 @@ func transcribeLocal(ctx context.Context, opts TranscribeOptions) (string, error
 	}
 	// whisper.cpp style: whisper-cli -f file -otxt -np
 	outTxt := opts.AudioPath + ".txt"
+	alt := strings.TrimSuffix(opts.AudioPath, filepath.Ext(opts.AudioPath)) + ".txt"
+	defer func() {
+		_ = os.Remove(outTxt)
+		if alt != outTxt {
+			_ = os.Remove(alt)
+		}
+	}()
 	cmd := exec.CommandContext(ctx, bin, "-f", opts.AudioPath, "-otxt", "-np", "-of", strings.TrimSuffix(outTxt, ".txt"))
 	if opts.Config.Language != "" {
 		cmd.Args = append(cmd.Args, "-l", opts.Config.Language)
@@ -167,7 +174,7 @@ func transcribeLocal(ctx context.Context, opts TranscribeOptions) (string, error
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil {
 		// fallback: whisper python CLI style `whisper file --output_format txt`
-		cmd2 := exec.CommandContext(ctx, bin, opts.AudioPath, "--output_format", "txt", "--output_dir", filepath.Dir(opts.AudioPath))
+		cmd2 := exec.CommandContext(ctx, bin, "--output_format", "txt", "--output_dir", filepath.Dir(opts.AudioPath), "--", opts.AudioPath)
 		if out, err2 := cmd2.CombinedOutput(); err2 != nil {
 			return "", fmt.Errorf("local whisper failed: %v / %v (%s)", err, err2, truncate(string(out), 200))
 		}
@@ -175,7 +182,6 @@ func transcribeLocal(ctx context.Context, opts TranscribeOptions) (string, error
 	data, err := os.ReadFile(outTxt)
 	if err != nil {
 		// whisper.cpp may write alongside without .wav in name
-		alt := strings.TrimSuffix(opts.AudioPath, filepath.Ext(opts.AudioPath)) + ".txt"
 		data, err = os.ReadFile(alt)
 		if err != nil {
 			return "", fmt.Errorf("read transcript: %w", err)

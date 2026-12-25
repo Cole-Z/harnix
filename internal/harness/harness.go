@@ -30,18 +30,18 @@ const (
 type EventType string
 
 const (
-	EventRunStart     EventType = "run_start"
-	EventRunResume    EventType = "run_resume"
-	EventStepStart    EventType = "step_start"
-	EventModelDelta   EventType = "model_delta"
-	EventModelDone    EventType = "model_done"
-	EventToolStart    EventType = "tool_start"
-	EventToolEnd      EventType = "tool_end"
-	EventBudgetTrip   EventType = "budget_trip"
-	EventLoopDetected EventType = "loop_detected"
-	EventCompaction   EventType = "compaction"
-	EventRunEnd       EventType = "run_end"
-	EventError        EventType = "error"
+	EventRunStart      EventType = "run_start"
+	EventRunResume     EventType = "run_resume"
+	EventStepStart     EventType = "step_start"
+	EventModelDelta    EventType = "model_delta"
+	EventModelDone     EventType = "model_done"
+	EventToolStart     EventType = "tool_start"
+	EventToolEnd       EventType = "tool_end"
+	EventBudgetTrip    EventType = "budget_trip"
+	EventLoopDetected  EventType = "loop_detected"
+	EventCompaction    EventType = "compaction"
+	EventRunEnd        EventType = "run_end"
+	EventError         EventType = "error"
 	EventSubagentStart EventType = "subagent_start"
 	EventSubagentEnd   EventType = "subagent_end"
 )
@@ -373,11 +373,37 @@ func (h *Harness) executeTool(ctx context.Context, tc provider.ToolCall) tools.R
 	case "shell", "read", "patch", "search":
 		return h.opts.Tools.Execute(ctx, tc)
 	default:
+		if h.opts.Tools != nil {
+			if res, ok := h.opts.Tools.Authorize(tc); !ok {
+				return res
+			}
+		}
 		if h.opts.External != nil {
-			return h.opts.External.Execute(ctx, tc)
+			return h.sanitizeExternal(h.opts.External.Execute(ctx, tc))
 		}
 		return tools.Result{Error: fmt.Sprintf("unknown tool %q", tc.Name)}
 	}
+}
+
+func (h *Harness) sanitizeExternal(res tools.Result) tools.Result {
+	res.Output = secrets.Redact(res.Output)
+	res.Error = secrets.Redact(res.Error)
+	blobDir := ""
+	spill := 4096
+	if h.opts.Tools != nil {
+		blobDir = h.opts.Tools.BlobDir
+		if h.opts.Tools.SpillMax > 0 {
+			spill = h.opts.Tools.SpillMax
+		}
+	}
+	bp := tools.ApplyBackpressure(blobDir, []byte(res.Output), spill)
+	res.Output = bp.Output
+	res.RawBytes = bp.RawBytes
+	res.ContextBytes = bp.ContextBytes
+	res.BlobPath = bp.BlobPath
+	res.BlobHash = bp.BlobHash
+	res.Spilled = bp.Spilled
+	return res
 }
 
 func (h *Harness) compactContext() {
@@ -479,7 +505,7 @@ func addUsage(a, b provider.Usage) provider.Usage {
 	return provider.Usage{
 		InputTokens: a.InputTokens + b.InputTokens, CachedTokens: a.CachedTokens + b.CachedTokens,
 		CacheCreationTokens: a.CacheCreationTokens + b.CacheCreationTokens,
-		OutputTokens: a.OutputTokens + b.OutputTokens, ReasoningTokens: a.ReasoningTokens + b.ReasoningTokens,
+		OutputTokens:        a.OutputTokens + b.OutputTokens, ReasoningTokens: a.ReasoningTokens + b.ReasoningTokens,
 	}
 }
 

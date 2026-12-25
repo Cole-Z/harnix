@@ -8,9 +8,9 @@ import (
 )
 
 var (
-	bearerRE = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._\-/=+]{8,}`)
-	apiKeyRE = regexp.MustCompile(`(?i)((?:api[_-]?key|x-api-key|x-goog-api-key|authorization)["'\s:=]+)([A-Za-z0-9._\-/=+]{8,})`)
-	skRE     = regexp.MustCompile(`(?i)\b(sk-[A-Za-z0-9_\-]{8,}|sk-ant-[A-Za-z0-9_\-]{8,}|AIza[A-Za-z0-9_\-]{8,})\b`)
+	bearerRE   = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._\-/=+]{8,}`)
+	apiKeyRE   = regexp.MustCompile(`(?i)((?:api[_-]?key|x-api-key|x-goog-api-key|authorization)["'\s:=]+)([A-Za-z0-9._\-/=+]{8,})`)
+	skRE       = regexp.MustCompile(`(?i)\b(sk-[A-Za-z0-9_\-]{8,}|sk-ant-[A-Za-z0-9_\-]{8,}|AIza[A-Za-z0-9_\-]{8,})\b`)
 	queryKeyRE = regexp.MustCompile(`(?i)([?&](?:key|api_key|access_token|token)=)([^&\s"']+)`)
 )
 

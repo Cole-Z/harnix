@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -12,34 +14,34 @@ import (
 )
 
 var (
-	titleStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("255")).Background(lipgloss.Color("63")).Padding(0, 1)
-	dimStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
-	okStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("78"))
-	errStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
-	toolStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("117"))
+	titleStyle = lipgloss.NewStyle().Bold(true).
+			Foreground(lipgloss.AdaptiveColor{Light: "#102018", Dark: "#F4FFF8"}).
+			Background(lipgloss.AdaptiveColor{Light: "#C8F0DC", Dark: "#1F4D3A"}).
+			Padding(0, 1)
+	dimStyle  = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#3A3A3A", Dark: "#C8C8C8"})
+	okStyle   = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#0B5A32", Dark: "#5EE0A0"})
+	errStyle  = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#8B1515", Dark: "#FF8A8A"})
+	toolStyle = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#0B3D75", Dark: "#8EC5FF"})
 )
 
 type Model struct {
-	runID         string
-	provider      string
-	modelName     string
-	status        string
-	lines         []string
-	streaming     bool
-	done          bool
-	exitCode      int
-	width         int
-	height        int
-	offset        int
-	events        chan harness.Event
-	step          int
-	tokens        int
-	cost          float64
-	started       time.Time
-	OnQuit        func()
-	VoiceEnabled  bool
-	PushToTalk    bool // visual indicator while user holds/toggles voice
-	OnVoiceToggle func()
+	runID     string
+	provider  string
+	modelName string
+	status    string
+	lines     []string
+	streaming bool
+	done      bool
+	exitCode  int
+	width     int
+	height    int
+	offset    int
+	events    chan harness.Event
+	step      int
+	tokens    int
+	cost      float64
+	started   time.Time
+	OnQuit    func()
 }
 
 func New(provider, model string) *Model {
@@ -54,7 +56,6 @@ func (m *Model) Listener() harness.Listener {
 		select {
 		case m.events <- ev:
 		case <-time.After(2 * time.Second):
-			// non-dropping: block briefly then best-effort
 			select {
 			case m.events <- ev:
 			default:
@@ -85,6 +86,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.clampOffset()
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "ctrl+c", "q":
@@ -92,25 +94,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.OnQuit()
 			}
 			return m, tea.Quit
-		case "ctrl+v", "v":
-			// Push-to-talk toggle when idle (between streams).
-			if m.VoiceEnabled && !m.streaming && !m.done {
-				m.PushToTalk = !m.PushToTalk
-				if m.PushToTalk {
-					m.add(okStyle.Render("🎙 push-to-talk — dictate then re-run with: harnix run --voice"))
-				} else {
-					m.add(dimStyle.Render("⏹ push-to-talk off"))
-				}
-				if m.OnVoiceToggle != nil {
-					m.OnVoiceToggle()
-				}
-			}
 		case "up", "k":
+			// Older lines.
+			m.offset++
+			m.clampOffset()
+		case "down", "j":
+			// Newer lines.
 			if m.offset > 0 {
 				m.offset--
 			}
-		case "down", "j":
-			m.offset++
 		}
 	case tickMsg:
 		if m.done {
@@ -205,11 +197,12 @@ func asInt(v any) int {
 
 func (m *Model) add(line string) {
 	m.streaming = false
-	wrapped := wrap(line, max(20, m.width-2))
+	wrapped := wrap(line, max(8, m.width-2))
 	m.lines = append(m.lines, wrapped...)
 	if len(m.lines) > 400 {
 		m.lines = m.lines[len(m.lines)-400:]
 	}
+	m.clampOffset()
 }
 
 func (m *Model) appendText(t string) {
@@ -219,11 +212,34 @@ func (m *Model) appendText(t string) {
 		return
 	}
 	m.lines[len(m.lines)-1] += t
-	// re-wrap last soft line if needed
 	if m.width > 10 && lipgloss.Width(m.lines[len(m.lines)-1]) > m.width-2 {
 		last := m.lines[len(m.lines)-1]
 		m.lines = m.lines[:len(m.lines)-1]
 		m.lines = append(m.lines, wrap(last, m.width-2)...)
+	}
+}
+
+func (m *Model) bodyHeight() int {
+	bodyH := m.height - 5
+	if m.height < 10 {
+		bodyH = m.height - 3
+	}
+	if bodyH < 1 {
+		bodyH = 1
+	}
+	return bodyH
+}
+
+func (m *Model) clampOffset() {
+	maxOff := len(m.lines) - m.bodyHeight()
+	if maxOff < 0 {
+		maxOff = 0
+	}
+	if m.offset > maxOff {
+		m.offset = maxOff
+	}
+	if m.offset < 0 {
+		m.offset = 0
 	}
 }
 
@@ -234,10 +250,8 @@ func (m *Model) View() string {
 	b.WriteString(dimStyle.Render(fmt.Sprintf("%s · %s", short(m.runID), m.status)))
 	b.WriteString("\n\n")
 
-	bodyH := m.height - 5
-	if bodyH < 5 {
-		bodyH = 12
-	}
+	bodyH := m.bodyHeight()
+	m.clampOffset()
 	start := 0
 	if len(m.lines) > bodyH {
 		start = len(m.lines) - bodyH - m.offset
@@ -255,17 +269,17 @@ func (m *Model) View() string {
 	}
 
 	elapsed := time.Since(m.started).Truncate(time.Second)
-	footer := fmt.Sprintf("step %d · tokens %d · $%.6f · %s · ctrl+c abort", m.step, m.tokens, m.cost, elapsed)
-	if m.VoiceEnabled {
-		if m.PushToTalk {
-			footer = "🎙 RECORDING · " + footer + " · v/ctrl+v toggle"
-		} else {
-			footer += " · v/ctrl+v voice"
-		}
+	parts := []string{
+		fmt.Sprintf("step %d", m.step),
+		fmt.Sprintf("tokens %d", m.tokens),
+		fmt.Sprintf("$%.6f", m.cost),
+		elapsed.String(),
+		"ctrl+c abort",
 	}
 	if !m.done {
-		footer = "streaming… · " + footer
+		parts = append([]string{"streaming…"}, parts...)
 	}
+	footer := fitFooter(parts, max(8, m.width))
 	b.WriteString("\n")
 	b.WriteString(dimStyle.Render(footer))
 	return b.String()
@@ -273,8 +287,13 @@ func (m *Model) View() string {
 
 func (m *Model) ExitCode() int { return m.exitCode }
 
+// Transcript returns the visible run lines without terminal styling chrome.
+func (m *Model) Transcript() string {
+	return strings.Join(m.lines, "\n")
+}
+
 func RunProgram(m *Model) (tea.Model, error) {
-	p := tea.NewProgram(m, tea.WithAltScreen())
+	p := tea.NewProgram(m)
 	return p.Run()
 }
 
@@ -296,19 +315,175 @@ func short(id string) string {
 	return id
 }
 
+func fitFooter(parts []string, width int) string {
+	for len(parts) > 1 {
+		s := strings.Join(parts, " · ")
+		if lipgloss.Width(s) <= width {
+			return s
+		}
+		parts = parts[:len(parts)-1]
+	}
+	s := strings.Join(parts, " · ")
+	if lipgloss.Width(s) <= width {
+		return s
+	}
+	return clipVisible(s, width)
+}
+
 func wrap(s string, width int) []string {
 	if width <= 0 || s == "" {
 		return []string{s}
 	}
 	var out []string
 	for _, para := range strings.Split(s, "\n") {
-		for len(para) > width {
-			out = append(out, para[:width])
-			para = para[width:]
-		}
-		out = append(out, para)
+		out = append(out, wrapPara(para, width)...)
 	}
 	return out
+}
+
+func wrapPara(s string, width int) []string {
+	if lipgloss.Width(s) <= width {
+		return []string{s}
+	}
+	var lines []string
+	var cur strings.Builder
+	curW := 0
+	flush := func() {
+		lines = append(lines, strings.TrimRight(cur.String(), " "))
+		cur.Reset()
+		curW = 0
+	}
+	for _, word := range splitWords(s) {
+		ww := lipgloss.Width(word)
+		if ww > width {
+			if curW > 0 {
+				flush()
+			}
+			lines = append(lines, splitLong(word, width)...)
+			continue
+		}
+		need := ww
+		if curW > 0 {
+			need++
+		}
+		if curW > 0 && curW+need > width {
+			flush()
+		}
+		if curW > 0 {
+			cur.WriteByte(' ')
+			curW++
+		}
+		cur.WriteString(word)
+		curW += ww
+	}
+	if cur.Len() > 0 || len(lines) == 0 {
+		flush()
+	}
+	return lines
+}
+
+func splitWords(s string) []string {
+	var words []string
+	var b strings.Builder
+	flush := func() {
+		if b.Len() > 0 {
+			words = append(words, b.String())
+			b.Reset()
+		}
+	}
+	i := 0
+	for i < len(s) {
+		if s[i] == 0x1b {
+			seq, n := ansiSeq(s[i:])
+			b.WriteString(seq)
+			i += n
+			continue
+		}
+		r, n := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsSpace(r) {
+			flush()
+			i += n
+			continue
+		}
+		b.WriteRune(r)
+		i += n
+	}
+	flush()
+	return words
+}
+
+func splitLong(word string, width int) []string {
+	var out []string
+	var b strings.Builder
+	w := 0
+	i := 0
+	for i < len(word) {
+		if word[i] == 0x1b {
+			seq, n := ansiSeq(word[i:])
+			b.WriteString(seq)
+			i += n
+			continue
+		}
+		r, n := utf8.DecodeRuneInString(word[i:])
+		rw := lipgloss.Width(string(r))
+		if w > 0 && w+rw > width {
+			out = append(out, b.String())
+			b.Reset()
+			w = 0
+		}
+		b.WriteRune(r)
+		w += rw
+		i += n
+	}
+	if b.Len() > 0 {
+		out = append(out, b.String())
+	}
+	return out
+}
+
+func ansiSeq(s string) (string, int) {
+	if len(s) < 2 || s[0] != 0x1b {
+		return s[:1], 1
+	}
+	if s[1] == '[' {
+		i := 2
+		for i < len(s) {
+			c := s[i]
+			i++
+			if c >= 0x40 && c <= 0x7e {
+				return s[:i], i
+			}
+		}
+		return s, len(s)
+	}
+	return s[:2], 2
+}
+
+func clipVisible(s string, width int) string {
+	if width <= 1 {
+		return ""
+	}
+	var b strings.Builder
+	w := 0
+	i := 0
+	for i < len(s) {
+		if s[i] == 0x1b {
+			seq, n := ansiSeq(s[i:])
+			b.WriteString(seq)
+			i += n
+			continue
+		}
+		r, n := utf8.DecodeRuneInString(s[i:])
+		rw := lipgloss.Width(string(r))
+		if w+rw > width-1 {
+			break
+		}
+		b.WriteRune(r)
+		w += rw
+		i += n
+	}
+	b.WriteRune('…')
+	return b.String()
 }
 
 func max(a, b int) int {

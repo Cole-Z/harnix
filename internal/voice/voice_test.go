@@ -57,7 +57,7 @@ func TestOpenAICompatibleSTT(t *testing.T) {
 			return
 		}
 		if ah := r.Header.Get("Authorization"); !strings.HasPrefix(ah, "Bearer ") {
-			http.Error(w, "auth", 401)
+			http.Error(w, "auth", http.StatusUnauthorized)
 			return
 		}
 		_ = r.ParseMultipartForm(1 << 20)
@@ -86,6 +86,16 @@ func TestOpenAICompatibleSTT(t *testing.T) {
 	}
 	if tr.Latency < 0 || tr.Latency > time.Minute {
 		t.Fatalf("latency %s", tr.Latency)
+	}
+}
+
+func TestWindowsNativeScript(t *testing.T) {
+	script := windowsRecordScript(`C:\tmp\a.wav`, `C:\tmp\a.wav.stop`)
+	if !strings.Contains(script, "winmm.dll") || !strings.Contains(script, "harnixrec") {
+		t.Fatalf("script missing WinMM capture: %s", script)
+	}
+	if !strings.Contains(script, `C:\tmp\a.wav.stop`) {
+		t.Fatalf("script missing stop file: %s", script)
 	}
 }
 

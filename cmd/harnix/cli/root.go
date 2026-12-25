@@ -9,10 +9,11 @@ import (
 )
 
 var (
-	cfgPath string
-	jsonOut bool
-	noTUI   bool
-	yesFlag bool
+	cfgPath     string
+	jsonOut     bool
+	noTUI       bool
+	yesFlag     bool
+	trustConfig bool
 	// Version is set by goreleaser ldflags.
 	Version = "0.1.0"
 )
@@ -30,6 +31,7 @@ budgets, tool policy, local metrics, and multi-agent bridges (MCP / CLI-agents /
 func Execute() error {
 	rootCmd.PersistentFlags().StringVar(&cfgPath, "config", "harnix.yaml", "path to harnix.yaml")
 	rootCmd.PersistentFlags().BoolVar(&jsonOut, "json", false, "emit machine-readable JSON / NDJSON")
+	rootCmd.PersistentFlags().BoolVar(&trustConfig, "trust-config", false, "allow auth-store credentials with a custom provider.base_url from harnix.yaml")
 	rootCmd.AddCommand(
 		initCmd(), runCmd(), traceCmd(), diffCmd(), statsCmd(),
 		replayCmd(), connectCmd(), serveCmd(), doctorCmd(),

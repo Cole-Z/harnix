@@ -72,7 +72,7 @@ func NewMCPClient(name, transport string, command []string, url string) *MCPClie
 	return &MCPClient{
 		Name: name, Transport: transport, Command: command, URL: url,
 		schemas: map[string]map[string]any{}, activated: map[string]provider.ToolSpec{},
-		pending: map[int64]chan jsonRPCResponse{},
+		pending:    map[int64]chan jsonRPCResponse{},
 		httpClient: &http.Client{Timeout: 60 * time.Second},
 	}
 }
@@ -215,12 +215,12 @@ func (c *MCPClient) Specs() []provider.ToolSpec {
 		return out
 	}
 	out := []provider.ToolSpec{{
-		Name: "tool_search",
+		Name:        "tool_search",
 		Description: fmt.Sprintf("Search %d MCP tools from %s by keyword; activates matching schemas.", len(c.tools), c.Name),
 		Parameters: map[string]any{
-			"type": "object",
+			"type":       "object",
 			"properties": map[string]any{"query": map[string]any{"type": "string"}},
-			"required": []string{"query"},
+			"required":   []string{"query"},
 		},
 	}}
 	for _, sp := range c.activated {

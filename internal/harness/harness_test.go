@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Cole-Z/harnix/internal/config"
@@ -125,6 +126,77 @@ func TestLoopDetectedHelper(t *testing.T) {
 	if !loopDetected([]string{"a", "b", "a", "b", "a", "b", "a", "c"}) {
 		t.Fatal("frequency")
 	}
+}
+
+func TestStateJSONRedactsSecrets(t *testing.T) {
+	script := []provider.MockStep{
+		{Text: "ok", Usage: provider.Usage{InputTokens: 4, OutputTokens: 2}},
+	}
+	h, _ := setup(t, nil, script)
+	st, code := h.Run(context.Background(), "use sk-abcdefghijklmnopqrstuvwxyz1234 please")
+	if code != ExitOK {
+		t.Fatalf("exit=%d %s", code, st.LastError)
+	}
+	loaded, err := h.Store().LoadState(st.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(loaded.Prompt, "sk-abcdefghijklmnopqrstuvwxyz1234") {
+		t.Fatalf("prompt not redacted: %s", loaded.Prompt)
+	}
+}
+
+func TestExternalToolDenyAndAsk(t *testing.T) {
+	cfg := config.Default()
+	cfg.Provider.Name = "mock"
+	cfg.Model = "mock-demo"
+	cfg.Tools.Allow = []string{"read", "search"}
+	cfg.Tools.Deny = []string{"peer_*"}
+	cfg.Tools.Ask = []string{"agent_*"}
+	script := []provider.MockStep{
+		{Text: "call", ToolCalls: []provider.ToolCall{{ID: "c1", Name: "peer_remote", Arguments: `{"task":"x"}`}}, Usage: provider.Usage{InputTokens: 4, OutputTokens: 2}},
+		{Text: "done", Usage: provider.Usage{InputTokens: 4, OutputTokens: 2}},
+	}
+	h, _ := setup(t, cfg, script)
+	h.opts.External = stubExternal{}
+	st, code := h.Run(context.Background(), "deny")
+	if code != ExitOK {
+		t.Fatalf("exit=%d %s", code, st.LastError)
+	}
+	found := false
+	for _, m := range st.Messages {
+		if m.Role == provider.RoleTool && strings.Contains(m.Content, "denied by policy") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected deny, messages=%+v", st.Messages)
+	}
+
+	cfg.Tools.Deny = nil
+	script = []provider.MockStep{
+		{Text: "call", ToolCalls: []provider.ToolCall{{ID: "c2", Name: "agent_cli", Arguments: `{"prompt":"x"}`}}, Usage: provider.Usage{InputTokens: 4, OutputTokens: 2}},
+		{Text: "done", Usage: provider.Usage{InputTokens: 4, OutputTokens: 2}},
+	}
+	h, _ = setup(t, cfg, script)
+	h.opts.External = stubExternal{}
+	st, _ = h.Run(context.Background(), "ask")
+	found = false
+	for _, m := range st.Messages {
+		if m.Role == provider.RoleTool && strings.Contains(m.Content, "requires confirmation") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected ask without tty/--yes, messages=%+v", st.Messages)
+	}
+}
+
+type stubExternal struct{}
+
+func (stubExternal) Specs() []provider.ToolSpec { return nil }
+func (stubExternal) Execute(ctx context.Context, call provider.ToolCall) tools.Result {
+	return tools.Result{Output: "should-not-run"}
 }
 
 func TestCostMock(t *testing.T) {

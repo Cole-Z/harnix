@@ -9,19 +9,19 @@ import (
 
 // Config is the public embedding configuration.
 type Config struct {
-	Provider  string
-	BaseURL   string
-	APIKey    string
-	Model     string
-	WorkDir   string
-	MaxSteps  int
-	MaxTokens int
-	MaxCostUSD float64
+	Provider    string
+	BaseURL     string
+	APIKey      string
+	Model       string
+	WorkDir     string
+	MaxSteps    int
+	MaxTokens   int
+	MaxCostUSD  float64
 	MaxWallSecs int
-	System    string
-	AutoYes   bool
-	ResumeID  string
-	TraceID   string
+	System      string
+	AutoYes     bool
+	ResumeID    string
+	TraceID     string
 }
 
 // Usage is normalized token accounting.
@@ -35,28 +35,28 @@ type Usage struct {
 
 // Event is a public run event.
 type Event struct {
-	TS       time.Time
-	Type     string
-	RunID    string
-	TraceID  string
-	Step     int
-	Seq      int64
-	Payload  map[string]any
+	TS      time.Time
+	Type    string
+	RunID   string
+	TraceID string
+	Step    int
+	Seq     int64
+	Payload map[string]any
 }
 
 // Result is the outcome of an embedded run.
 type Result struct {
-	RunID        string
-	TraceID      string
-	Status       string
-	ExitCode     int
-	Steps        int
-	CostUSD      float64
+	RunID         string
+	TraceID       string
+	Status        string
+	ExitCode      int
+	Steps         int
+	CostUSD       float64
 	CostEstimated bool
-	Usage        Usage
-	LastError    string
-	ToolErrors   int
-	Retries      int
+	Usage         Usage
+	LastError     string
+	ToolErrors    int
+	Retries       int
 }
 
 // Listener receives live events.

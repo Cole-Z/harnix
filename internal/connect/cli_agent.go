@@ -18,11 +18,11 @@ type CLIAgent struct {
 }
 
 type CLIAgentEvent struct {
-	Type  string         `json:"type"`
-	Text  string         `json:"text,omitempty"`
-	Tool  string         `json:"tool,omitempty"`
-	Usage map[string]any `json:"usage,omitempty"`
-	Error string         `json:"error,omitempty"`
+	Type  string          `json:"type"`
+	Text  string          `json:"text,omitempty"`
+	Tool  string          `json:"tool,omitempty"`
+	Usage map[string]any  `json:"usage,omitempty"`
+	Error string          `json:"error,omitempty"`
 	Raw   json.RawMessage `json:"-"`
 }
 

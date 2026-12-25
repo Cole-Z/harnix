@@ -143,16 +143,17 @@ func matchGlob(pattern, name string) bool {
 	return err == nil && ok
 }
 
-// Execute runs a tool call under policy and backpressure.
-func (r *Registry) Execute(ctx context.Context, call provider.ToolCall) Result {
+// Authorize applies allow/ask/deny policy without executing a kernel tool.
+// ok is false when the call must not proceed; res carries the denial error.
+func (r *Registry) Authorize(call provider.ToolCall) (res Result, ok bool) {
 	dec := r.Decide(call.Name)
 	if dec == DecisionDeny {
-		return Result{Error: fmt.Sprintf("tool %q denied by policy", call.Name)}
+		return Result{Error: fmt.Sprintf("tool %q denied by policy", call.Name)}, false
 	}
 	var args map[string]any
 	if call.Arguments != "" {
 		if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
-			return Result{Error: fmt.Sprintf("invalid arguments: %v", err)}
+			return Result{Error: fmt.Sprintf("invalid arguments: %v", err)}, false
 		}
 	}
 	if args == nil {
@@ -165,11 +166,28 @@ func (r *Registry) Execute(ctx context.Context, call provider.ToolCall) Result {
 		} else if r.Ask != nil {
 			allowed = r.Ask(call.Name, args)
 		} else {
-			return Result{Error: fmt.Sprintf("tool %q requires confirmation (ask policy); re-run with --yes or attach a TTY", call.Name)}
+			return Result{Error: fmt.Sprintf("tool %q requires confirmation (ask policy); re-run with --yes or attach a TTY", call.Name)}, false
 		}
 		if !allowed {
-			return Result{Error: fmt.Sprintf("tool %q declined by user", call.Name)}
+			return Result{Error: fmt.Sprintf("tool %q declined by user", call.Name)}, false
 		}
+	}
+	return Result{}, true
+}
+
+// Execute runs a tool call under policy and backpressure.
+func (r *Registry) Execute(ctx context.Context, call provider.ToolCall) Result {
+	if res, ok := r.Authorize(call); !ok {
+		return res
+	}
+	var args map[string]any
+	if call.Arguments != "" {
+		if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
+			return Result{Error: fmt.Sprintf("invalid arguments: %v", err)}
+		}
+	}
+	if args == nil {
+		args = map[string]any{}
 	}
 
 	var res Result

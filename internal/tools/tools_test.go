@@ -13,6 +13,24 @@ import (
 	"github.com/Cole-Z/harnix/internal/provider"
 )
 
+func TestReadFileSizeCap(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "big.bin")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate((10 << 20) + 1); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	reg := NewRegistry(dir, filepath.Join(dir, "blobs"), config.ToolPolicy{Allow: []string{"read"}})
+	res := reg.Execute(context.Background(), provider.ToolCall{Name: "read", Arguments: `{"path":"big.bin"}`})
+	if res.Error == "" || !strings.Contains(res.Error, "10 MiB") {
+		t.Fatalf("%+v", res)
+	}
+}
+
 func TestBackpressureSpill(t *testing.T) {
 	dir := t.TempDir()
 	blob := filepath.Join(dir, "blobs")
@@ -39,7 +57,7 @@ func TestPowerShellGuardUnit(t *testing.T) {
 		{`echo hi || echo bye`, true},
 		{"cat <<EOF\nhi\nEOF", true},
 		{`Write-Host "ok"`, false},
-		{`$(Get-Date)`, false}, // valid PowerShell subexpression
+		{`$(Get-Date)`, false},     // valid PowerShell subexpression
 		{"Write-Output `n", false}, // backtick escape OK
 		{`Get-ChildItem; Get-Date`, false},
 	}

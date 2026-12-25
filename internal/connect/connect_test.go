@@ -13,7 +13,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Cole-Z/harnix/internal/provider"
 )
+
+func providerTool(name, args string) provider.ToolCall {
+	return provider.ToolCall{ID: "t", Name: name, Arguments: args}
+}
 
 // fakeMCPServer is a tiny stdio MCP stub for tests.
 func writeFakeMCP(t *testing.T, nTools int) string {
@@ -201,10 +207,11 @@ func main() {
 
 func TestA2AServeAndClient(t *testing.T) {
 	srv := NewServer("127.0.0.1:0", "demo", nil)
-	// Use httptest to avoid port races for unit test of handler; also start real server briefly.
-	ts := httptest.NewServer(http.HandlerFunc(srv.serveRPC))
+	srv.Token = "test-token"
+	ts := httptest.NewServer(srv.HTTPHandler())
 	defer ts.Close()
 	client := NewA2AClient("peer", ts.URL, "a2a")
+	client.Token = "test-token"
 	ctx := context.Background()
 	if err := client.Health(ctx); err != nil {
 		t.Fatal(err)
@@ -219,6 +226,73 @@ func TestA2AServeAndClient(t *testing.T) {
 	}
 	if m["echo"] != "ping" {
 		t.Fatalf("%v", m)
+	}
+}
+
+func TestServeAuthHostOriginContentType(t *testing.T) {
+	srv := NewServer("127.0.0.1:7420", "demo", nil)
+	srv.Token = "secret-token"
+	h := srv.HTTPHandler()
+
+	post := func(mutate func(*http.Request)) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7420/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"health"}`))
+		req.Host = "127.0.0.1:7420"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer secret-token")
+		if mutate != nil {
+			mutate(req)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := post(nil); rec.Code != 200 {
+		t.Fatalf("ok status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := post(func(r *http.Request) { r.Header.Del("Authorization") }); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("missing token status=%d", rec.Code)
+	}
+	if rec := post(func(r *http.Request) { r.Header.Set("Authorization", "Bearer wrong") }); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("bad token status=%d", rec.Code)
+	}
+	if rec := post(func(r *http.Request) { r.Host = "evil.example:7420" }); rec.Code != http.StatusForbidden {
+		t.Fatalf("host status=%d", rec.Code)
+	}
+	if rec := post(func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") }); rec.Code != http.StatusForbidden {
+		t.Fatalf("origin status=%d", rec.Code)
+	}
+	if rec := post(func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }); rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("ctype status=%d", rec.Code)
+	}
+}
+
+func TestLazyRouterRejectsUnactivated(t *testing.T) {
+	bin := writeFakeMCP(t, 12)
+	cfgHost := t.TempDir()
+	_ = cfgHost
+	client := NewMCPClient("fake", "stdio", []string{bin}, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := client.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+	r := &ToolRouter{mcp: []*MCPClient{client}}
+	res := r.Execute(ctx, providerTool("tool_1", `{}`))
+	if res.Error == "" || !strings.Contains(res.Error, "unknown external tool") {
+		t.Fatalf("expected unactivated reject, got %+v", res)
+	}
+	search := r.Execute(ctx, providerTool("tool_search", `{"query":"tool_1"}`))
+	if search.Error != "" {
+		t.Fatalf("search: %+v", search)
+	}
+	if len(client.ActivatedSpecs()) == 0 {
+		t.Fatal("tool_search should activate matches")
+	}
+	ok := r.Execute(ctx, providerTool("tool_1", `{}`))
+	if ok.Error != "" {
+		t.Fatalf("activated call: %+v", ok)
 	}
 }
 

@@ -89,8 +89,8 @@ type oaiChunk struct {
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage *struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
+		PromptTokens        int `json:"prompt_tokens"`
+		CompletionTokens    int `json:"completion_tokens"`
 		PromptTokensDetails *struct {
 			CachedTokens int `json:"cached_tokens"`
 		} `json:"prompt_tokens_details"`
@@ -280,9 +280,9 @@ func (o *OpenAI) streamChunks(ctx context.Context, ch chan<- StreamEvent, body i
 			}
 			if tc.Function.Arguments != "" || tc.Function.Name != "" {
 				if !sendEvent(ctx, ch, StreamEvent{
-					Type: EventToolCallDelta,
+					Type:     EventToolCallDelta,
 					ToolCall: &ToolCall{ID: id, Name: tc.Function.Name, Arguments: tc.Function.Arguments},
-					Retries: retries,
+					Retries:  retries,
 				}) {
 					return
 				}

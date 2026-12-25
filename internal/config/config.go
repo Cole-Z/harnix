@@ -41,7 +41,7 @@ type VoiceConfig struct {
 	STTAPIKey       string `yaml:"stt_api_key,omitempty"`
 	LocalWhisperBin string `yaml:"local_whisper_bin,omitempty"`
 	Language        string `yaml:"language,omitempty"`
-	Recorder        string `yaml:"recorder,omitempty"` // auto | sox | ffmpeg | arecord | mock
+	Recorder        string `yaml:"recorder,omitempty"` // auto | sox | ffmpeg | arecord | windows | mock
 }
 
 // OAuthProvider describes a generic OAuth2 PKCE / device-flow IdP.

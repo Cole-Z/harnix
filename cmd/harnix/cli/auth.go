@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -133,12 +134,17 @@ func resolveProviderCredentials(cfg *config.Config) {
 	if cfg == nil {
 		return
 	}
-	key, url, _ := auth.ApplyResolved(cfg.Provider.Name, cfg.Provider.BaseURL, cfg.Provider.APIKey)
-	if key != "" {
-		cfg.Provider.APIKey = key
+	r := auth.ResolveAPIKey(cfg.Provider.Name, cfg.Provider.BaseURL, cfg.Provider.APIKey)
+	if r.APIKey != "" && (r.Source == "auth_store" || strings.HasPrefix(r.Source, "adc")) {
+		if !trustConfig && !auth.OfficialProviderHost(r.Provider, cfg.Provider.BaseURL) {
+			r.APIKey = ""
+		}
 	}
-	if url != "" {
-		cfg.Provider.BaseURL = url
+	if r.APIKey != "" {
+		cfg.Provider.APIKey = r.APIKey
+	}
+	if r.BaseURL != "" {
+		cfg.Provider.BaseURL = r.BaseURL
 	}
 	// Map openrouter/xai auth-store providers onto openai driver.
 	switch auth.NormalizeProvider(cfg.Provider.Name) {

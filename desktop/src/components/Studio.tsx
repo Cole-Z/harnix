@@ -8,6 +8,7 @@ import {
   type Space,
   type StreamEvent,
 } from '../lib/api'
+import { notifyOS } from '../lib/native'
 import { ApprovalBar } from './ApprovalBar'
 import { ModelSelector } from './ModelSelector'
 import { Transcript } from './Transcript'
@@ -58,14 +59,21 @@ export function Studio({
     const unsub = api.subscribeRunEvents(selectedRunId, {
       onEvent: (ev) => {
         setEvents((prev) => [...prev, ev])
-        if (ev.type === 'approval_required' && ev.payload) {
+        if (ev.type === 'approval_requested' && ev.payload) {
           setApproval({
-            id: String(ev.payload.id ?? ''),
+            id: String(ev.payload.approval_id ?? ev.payload.id ?? ''),
             run_id: selectedRunId,
             tool: String(ev.payload.tool ?? 'tool'),
             args: (ev.payload.args as Record<string, unknown>) ?? {},
             created_at: ev.ts,
           })
+          void notifyOS(
+            'Harnix — Needs approval',
+            `${String(ev.payload.tool ?? 'tool')} is waiting for your decision`,
+          )
+        }
+        if (ev.type === 'run_end' || (ev.type === 'status' && ev.payload?.status === 'done')) {
+          void notifyOS('Harnix — Done', 'Agent run finished')
         }
       },
     })

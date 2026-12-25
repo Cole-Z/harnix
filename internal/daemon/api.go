@@ -43,7 +43,28 @@ func (d *Daemon) routes() http.Handler {
 	mux.HandleFunc("/v1/diff", d.withAuth(false, d.handleDiff))
 	mux.HandleFunc("/v1/stats", d.withAuth(false, d.handleStats))
 	mux.HandleFunc("/v1/voice/transcribe", d.withAuth(false, d.handleTranscribe))
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.applyCORS(w, r)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func (d *Daemon) applyCORS(w http.ResponseWriter, r *http.Request) {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return
+	}
+	if !connect.OriginOK(origin, connect.AddrIsLoopback(d.addr)) {
+		return
+	}
+	w.Header().Set("Access-Control-Allow-Origin", origin)
+	w.Header().Set("Vary", "Origin")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 }
 
 type handlerFunc func(http.ResponseWriter, *http.Request)

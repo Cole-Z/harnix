@@ -5,6 +5,7 @@ import { Observability } from './components/Observability'
 import { Sidebar, type NavView } from './components/Sidebar'
 import { Studio } from './components/Studio'
 import { api, type RunSummary, type Space } from './lib/api'
+import { pickWorkspaceFolder } from './lib/native'
 import { getStoredTheme, setStoredTheme, applyTheme, type ThemeMode } from './lib/theme'
 
 export default function App() {
@@ -40,15 +41,17 @@ export default function App() {
   }
 
   const onNewSpace = async () => {
-    const name = window.prompt('Space name')
+    const path = await pickWorkspaceFolder()
+    if (!path) return
+    const name = window.prompt('Space name', path.split(/[/\\]/).filter(Boolean).pop() ?? 'Space')
     if (!name) return
-    const path = window.prompt('Workspace path') ?? ''
     try {
-      const s = await api.createSpace({ name, path })
+      const s = await api.createSpace({ name, path, default_provider: 'mock', default_model: 'mock-demo' })
       setSpaces((prev) => [...prev, s])
       setActiveSpaceId(s.id)
+      setView('studio')
     } catch (e) {
-      console.error(e)
+      window.alert(e instanceof Error ? e.message : String(e))
     }
   }
 
@@ -59,6 +62,8 @@ export default function App() {
         spaces={spaces}
         activeSpaceId={activeSpaceId}
         view={view}
+        theme={theme}
+        onThemeCycle={cycleTheme}
         onViewChange={setView}
         onSelectRun={(id) => {
           setSelectedRunId(id)
@@ -67,14 +72,7 @@ export default function App() {
         onSelectSpace={setActiveSpaceId}
         onNewSpace={() => void onNewSpace()}
       />
-      <main className="relative flex min-w-0 flex-1 flex-col">
-        <button
-          type="button"
-          className="absolute right-4 top-3 z-20 btn-ghost text-[10px] uppercase tracking-wider"
-          onClick={cycleTheme}
-        >
-          {theme}
-        </button>
+      <main className="flex min-w-0 flex-1 flex-col">
         {view === 'studio' && (
           <Studio
             spaces={spaces}

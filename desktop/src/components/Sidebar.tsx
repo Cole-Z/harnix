@@ -1,5 +1,6 @@
 import type { RunSummary, Space } from '../lib/api'
 import { sortAgentsByStatus } from '../lib/sortAgents'
+import type { ThemeMode } from '../lib/theme'
 import { StatusDot } from './StatusDot'
 
 export type NavView = 'studio' | 'connections' | 'observability' | 'guardrails'
@@ -11,11 +12,22 @@ const NAV: { id: NavView; label: string }[] = [
   { id: 'guardrails', label: 'Guardrails' },
 ]
 
+const STATUS_LABEL: Record<string, string> = {
+  blocked: 'Blocked',
+  working: 'Working',
+  done: 'Done',
+  idle: 'Idle',
+  error: 'Error',
+  canceled: 'Canceled',
+}
+
 interface SidebarProps {
   runs: RunSummary[]
   spaces: Space[]
   activeSpaceId: string | null
   view: NavView
+  theme: ThemeMode
+  onThemeCycle: () => void
   onViewChange: (v: NavView) => void
   onSelectRun: (id: string) => void
   onSelectSpace: (id: string) => void
@@ -27,6 +39,8 @@ export function Sidebar({
   spaces,
   activeSpaceId,
   view,
+  theme,
+  onThemeCycle,
   onViewChange,
   onSelectRun,
   onSelectSpace,
@@ -37,8 +51,20 @@ export function Sidebar({
   return (
     <aside className="flex w-60 shrink-0 flex-col border-r border-border bg-surface-raised">
       <div className="border-b border-border px-3 py-3">
-        <h1 className="text-sm font-semibold tracking-tight text-fg">Harnix</h1>
-        <p className="text-xs text-fg-faint">Mission Control</p>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h1 className="text-sm font-semibold tracking-tight text-fg">Harnix</h1>
+            <p className="text-xs text-fg-faint">Mission Control</p>
+          </div>
+          <button
+            type="button"
+            className="btn-ghost px-2 py-1 text-[10px] uppercase tracking-wider"
+            onClick={onThemeCycle}
+            title="Cycle theme"
+          >
+            {theme}
+          </button>
+        </div>
       </div>
 
       <section className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2 py-2">
@@ -53,14 +79,18 @@ export function Sidebar({
             <li key={run.id}>
               <button
                 type="button"
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-surface-overlay"
+                className="flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left text-xs hover:bg-surface-overlay"
                 onClick={() => onSelectRun(run.id)}
               >
-                <StatusDot status={run.status} />
-                <span className="min-w-0 flex-1 truncate font-medium text-fg">{run.model}</span>
-                <span className="shrink-0 font-mono text-[10px] text-fg-faint">{run.provider}</span>
-                <span className="shrink-0 font-mono text-[10px] text-accent">
-                  ${run.cost_usd.toFixed(3)}
+                <span className="flex w-full items-center gap-2">
+                  <StatusDot status={run.status} />
+                  <span className="min-w-0 flex-1 truncate font-medium text-fg">{run.model}</span>
+                  <span className="shrink-0 font-mono text-[10px] text-accent">
+                    ${run.cost_usd.toFixed(3)}
+                  </span>
+                </span>
+                <span className="pl-4 font-mono text-[10px] text-fg-faint">
+                  {STATUS_LABEL[run.status] ?? run.status} · {run.provider}
                 </span>
               </button>
             </li>

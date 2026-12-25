@@ -161,6 +161,7 @@ func RequestHostOK(host string, loopback bool) bool {
 }
 
 // OriginOK validates Origin for browser clients (empty Origin is allowed for non-browser callers).
+// Tauri webviews (tauri://… / *.localhost) are accepted on loopback binds.
 func OriginOK(origin string, loopback bool) bool {
 	if origin == "" {
 		return true
@@ -168,6 +169,13 @@ func OriginOK(origin string, loopback bool) bool {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" {
 		return false
+	}
+	if strings.EqualFold(u.Scheme, "tauri") || strings.EqualFold(u.Scheme, "asset") {
+		return true
+	}
+	host := u.Hostname()
+	if loopback && (strings.EqualFold(host, "tauri.localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost")) {
+		return true
 	}
 	return RequestHostOK(u.Host, loopback)
 }

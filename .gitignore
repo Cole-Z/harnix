@@ -11,3 +11,8 @@ events.ndjson
 .vscode/
 *.test
 coverage.out
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+desktop/.env
+desktop/.env.local

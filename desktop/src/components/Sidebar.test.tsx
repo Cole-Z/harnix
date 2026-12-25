@@ -25,6 +25,8 @@ describe('Sidebar', () => {
         spaces={[{ id: 's1', name: 'Default', path: '/tmp' }]}
         activeSpaceId="s1"
         view="studio"
+        theme="dark"
+        onThemeCycle={vi.fn()}
         onViewChange={vi.fn()}
         onSelectRun={vi.fn()}
         onSelectSpace={vi.fn()}
@@ -33,6 +35,7 @@ describe('Sidebar', () => {
     )
     expect(screen.getByText('Studio')).toBeInTheDocument()
     expect(screen.getByText('mock-demo')).toBeInTheDocument()
+    expect(screen.getByText(/Working/)).toBeInTheDocument()
     expect(screen.getByText('Default')).toBeInTheDocument()
   })
 })

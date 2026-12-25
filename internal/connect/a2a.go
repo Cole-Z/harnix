@@ -137,7 +137,8 @@ func AddrIsLoopback(addr string) bool {
 	return strings.EqualFold(host, "localhost")
 }
 
-func tokenEqual(got, want string) bool {
+// TokenEqual compares bearer tokens in constant time via SHA-256 digests.
+func TokenEqual(got, want string) bool {
 	if want == "" {
 		return false
 	}
@@ -146,7 +147,8 @@ func tokenEqual(got, want string) bool {
 	return subtle.ConstantTimeCompare(gh[:], wh[:]) == 1
 }
 
-func requestHostOK(host string, loopback bool) bool {
+// RequestHostOK validates the HTTP Host header for loopback or non-loopback binds.
+func RequestHostOK(host string, loopback bool) bool {
 	h := host
 	if hh, _, err := net.SplitHostPort(host); err == nil {
 		h = hh
@@ -158,7 +160,8 @@ func requestHostOK(host string, loopback bool) bool {
 	return h == "127.0.0.1" || strings.EqualFold(h, "localhost") || h == "::1"
 }
 
-func originOK(origin string, loopback bool) bool {
+// OriginOK validates Origin for browser clients (empty Origin is allowed for non-browser callers).
+func OriginOK(origin string, loopback bool) bool {
 	if origin == "" {
 		return true
 	}
@@ -166,22 +169,24 @@ func originOK(origin string, loopback bool) bool {
 	if err != nil || u.Host == "" {
 		return false
 	}
-	return requestHostOK(u.Host, loopback)
+	return RequestHostOK(u.Host, loopback)
 }
 
-func (s *Server) guard(w http.ResponseWriter, r *http.Request, requireJSON bool) bool {
-	loopback := AddrIsLoopback(s.Addr)
-	if !requestHostOK(r.Host, loopback) {
+// GuardHTTP enforces Host/Origin/bearer (+ optional JSON Content-Type) checks.
+// Returns false after writing an error response.
+func GuardHTTP(w http.ResponseWriter, r *http.Request, addr, token string, requireJSON bool) bool {
+	loopback := AddrIsLoopback(addr)
+	if !RequestHostOK(r.Host, loopback) {
 		http.Error(w, "invalid host", http.StatusForbidden)
 		return false
 	}
-	if !originOK(r.Header.Get("Origin"), loopback) {
+	if !OriginOK(r.Header.Get("Origin"), loopback) {
 		http.Error(w, "invalid origin", http.StatusForbidden)
 		return false
 	}
 	authz := r.Header.Get("Authorization")
 	const prefix = "Bearer "
-	if !strings.HasPrefix(authz, prefix) || !tokenEqual(strings.TrimPrefix(authz, prefix), s.Token) {
+	if !strings.HasPrefix(authz, prefix) || !TokenEqual(strings.TrimPrefix(authz, prefix), token) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return false
 	}
@@ -193,6 +198,10 @@ func (s *Server) guard(w http.ResponseWriter, r *http.Request, requireJSON bool)
 		}
 	}
 	return true
+}
+
+func (s *Server) guard(w http.ResponseWriter, r *http.Request, requireJSON bool) bool {
+	return GuardHTTP(w, r, s.Addr, s.Token, requireJSON)
 }
 
 func (s *Server) defaultHandler(ctx context.Context, method string, params json.RawMessage) (any, error) {

@@ -34,7 +34,7 @@ func Execute() error {
 	rootCmd.PersistentFlags().BoolVar(&trustConfig, "trust-config", false, "allow auth-store credentials with a custom provider.base_url from harnix.yaml")
 	rootCmd.AddCommand(
 		initCmd(), runCmd(), traceCmd(), diffCmd(), statsCmd(),
-		replayCmd(), connectCmd(), serveCmd(), doctorCmd(),
+		replayCmd(), connectCmd(), serveCmd(), daemonCmd(), doctorCmd(),
 		authCmd(), voiceCmd(), versionCmd(),
 	)
 	return rootCmd.Execute()

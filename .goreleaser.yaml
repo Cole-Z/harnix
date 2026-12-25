@@ -1,0 +1,67 @@
+version: 2
+
+project_name: harnix
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: harnix
+    main: ./cmd/harnix
+    binary: harnix
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      - goos: windows
+        goarch: arm64
+    ldflags:
+      - -s -w -X github.com/Cole-Z/harnix/cmd/harnix/cli.Version={{.Version}}
+
+archives:
+  - id: default
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+
+brews:
+  - repository:
+      owner: Cole-Z
+      name: homebrew-tap
+    name: harnix
+    homepage: https://github.com/Cole-Z/harnix
+    description: Minimal, cross-platform, vendor-agnostic AI agent harness
+    license: MIT
+    install: |
+      bin.install "harnix"
+    test: |
+      system "#{bin}/harnix", "version"
+
+scoop:
+  - repository:
+      owner: Cole-Z
+      name: scoop-bucket
+    name: harnix
+    homepage: https://github.com/Cole-Z/harnix
+    description: Minimal, cross-platform, vendor-agnostic AI agent harness
+    license: MIT

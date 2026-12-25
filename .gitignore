@@ -1,0 +1,13 @@
+/harnix
+/harnix.exe
+/dist/
+/.harnix/
+*.db
+*.exe
+harnix-stats.json
+harnix-stats.csv
+events.ndjson
+.idea/
+.vscode/
+*.test
+coverage.out

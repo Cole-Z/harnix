@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:space="preserve" width="1100" height="640" viewBox="0 0 1100 640" role="img" aria-label="harnix TUI demo">
+  <defs>
+    <linearGradient id="frame" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1A2230"/>
+      <stop offset="100%" stop-color="#101722"/>
+    </linearGradient>
+  </defs>
+  <rect width="1100" height="640" rx="16" fill="#0B1018"/>
+  <rect x="24" y="24" width="1052" height="592" rx="12" fill="url(#frame)" stroke="#2A3A50"/>
+  <circle cx="56" cy="56" r="7" fill="#FF5F57"/>
+  <circle cx="80" cy="56" r="7" fill="#FEBC2E"/>
+  <circle cx="104" cy="56" r="7" fill="#28C840"/>
+  <text x="140" y="62" xml:space="preserve" font-family="ui-monospace, Menlo, monospace" font-size="14" fill="#8AA0B8">harnix — mock demo</text>
+
+  <text x="48" y="110" xml:space="preserve" font-family="ui-monospace, Menlo, monospace" font-size="15" fill="#3DDC97">$ harnix run --mock --no-tui "Summarize this repository"</text>
+  <text x="48" y="145" xml:space="preserve" font-family="ui-monospace, Menlo, monospace" font-size="14" fill="#D7E0EE">I'll search the workspace for relevant files.</text>
+  <text x="48" y="175" xml:space="preserve" font-family="ui-monospace, Menlo, monospace" font-size="14" fill="#5B8CFF">→ search</text>
+  <text x="48" y="200" xml:space="preserve" font-family="ui-monospace, Menlo, monospace" font-size="14" fill="#3DDC97">✓ search</text>
+  <text x="48" y="230" xml:space="preserve" font-family="ui-monospace, Menlo, monospace" font-size="14" fill="#D7E0EE">Next I'll read the README.</text>
+  <text x="48" y="260" xml:space="preserve" font-family="ui-monospace, Menlo, monospace" font-size="14" fill="#5B8CFF">→ read</text>
+  <text x="48" y="285" xml:space="preserve" font-family="ui-monospace, Menlo, monospace" font-size="14" fill="#3DDC97">✓ read</text>
+  <text x="48" y="315" xml:space="preserve" font-family="ui-monospace, Menlo, monospace" font-size="14" fill="#D7E0EE">Harnix is a minimal, cross-platform AI agent harness in pure Go. Demo complete.</text>
+  <text x="48" y="345" xml:space="preserve" font-family="ui-monospace, Menlo, monospace" font-size="13" fill="#7F90A8">run=80d5d6f9 status=done exit=0 cost=$0.000105</text>
+
+  <text x="48" y="395" xml:space="preserve" font-family="ui-monospace, Menlo, monospace" font-size="15" fill="#3DDC97">$ harnix replay latest</text>
+  <text x="48" y="425" xml:space="preserve" font-family="ui-monospace, Menlo, monospace" font-size="13" fill="#A9B7CC">seq=3    model_delta      step=1  I'll search the workspace for relevant files.</text>
+  <text x="48" y="445" xml:space="preserve" font-family="ui-monospace, Menlo, monospace" font-size="13" fill="#A9B7CC">seq=12   tool_end         step=1  tool=search</text>
+  <text x="48" y="465" xml:space="preserve" font-family="ui-monospace, Menlo, monospace" font-size="13" fill="#A9B7CC">seq=21   tool_end         step=2  tool=read</text>
+
+  <text x="48" y="505" xml:space="preserve" font-family="ui-monospace, Menlo, monospace" font-size="15" fill="#3DDC97">$ harnix diff prev latest</text>
+  <text x="48" y="535" xml:space="preserve" font-family="ui-monospace, Menlo, monospace" font-size="13" fill="#A9B7CC">metric                 prev         latest          delta</text>
+  <text x="48" y="555" xml:space="preserve" font-family="ui-monospace, Menlo, monospace" font-size="13" fill="#A9B7CC">cost_usd           0.000105       0.000105       0.000000</text>
+
+  <text x="48" y="590" xml:space="preserve" font-family="ui-monospace, Menlo, monospace" font-size="15" fill="#3DDC97">$ harnix stats</text>
+</svg>

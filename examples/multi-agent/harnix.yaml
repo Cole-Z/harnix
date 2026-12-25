@@ -1,0 +1,19 @@
+version: "1"
+provider:
+  name: mock
+model: mock-demo
+budgets:
+  max_steps: 24
+  max_tokens: 64000
+  max_cost_usd: 1.0
+  max_wall_s: 300
+tools:
+  allow: ["*"]
+agents:
+  - name: researcher
+    kind: subagent
+    command: ["harnix", "run", "--mock", "--no-tui"]
+peers:
+  - name: local-a2a
+    kind: a2a
+    url: http://127.0.0.1:7420/

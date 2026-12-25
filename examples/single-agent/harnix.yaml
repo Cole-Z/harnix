@@ -1,0 +1,15 @@
+version: "1"
+provider:
+  name: mock
+model: mock-demo
+budgets:
+  max_steps: 16
+  max_tokens: 64000
+  max_cost_usd: 0.50
+  max_wall_s: 120
+tools:
+  allow:
+    - read
+    - search
+    - shell
+    - patch

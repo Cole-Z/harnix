@@ -395,6 +395,7 @@ func (d *Daemon) spaceForRun(runID string) (*Space, error) {
 	}
 	r.mu.Lock()
 	spaceID := r.summary.SpaceID
+	spacePath := r.summary.SpacePath
 	r.mu.Unlock()
 	st, err := loadSpaces()
 	if err != nil {
@@ -404,6 +405,9 @@ func (d *Daemon) spaceForRun(runID string) (*Space, error) {
 		if st.Spaces[i].ID == spaceID {
 			return &st.Spaces[i], nil
 		}
+	}
+	if spacePath != "" {
+		return &Space{ID: spaceID, Path: spacePath}, nil
 	}
 	return nil, fmt.Errorf("space not found")
 }
@@ -480,11 +484,21 @@ func (d *Daemon) loadPersistedEvents(runID string) ([]harness.Event, error) {
 			return events, nil
 		}
 	}
-	// Also scan persisted run index for space path after restart.
+	// Also scan persisted run index for space path after restart or space deletion.
 	if mr, ok := d.getRun(runID); ok {
 		mr.mu.Lock()
 		spaceID := mr.summary.SpaceID
+		spacePath := mr.summary.SpacePath
 		mr.mu.Unlock()
+		if spacePath != "" {
+			hs, err := harness.NewStore(filepath.Join(spacePath, ".harnix"))
+			if err == nil {
+				events, _, err := hs.LoadEvents(runID)
+				if err == nil {
+					return events, nil
+				}
+			}
+		}
 		for _, sp := range st.Spaces {
 			if sp.ID != spaceID {
 				continue
@@ -503,6 +517,19 @@ func (d *Daemon) loadPersistedEvents(runID string) ([]harness.Event, error) {
 }
 
 func (d *Daemon) findPersistedRun(runID string) (any, error) {
+	if sp, err := d.spaceForRun(runID); err == nil && sp.Path != "" {
+		hs, err := harness.NewStore(filepath.Join(sp.Path, ".harnix"))
+		if err == nil {
+			ms, err := metrics.Open(filepath.Join(sp.Path, ".harnix"))
+			if err == nil {
+				row, err := ms.IndexRun(hs, runID)
+				_ = ms.Close()
+				if err == nil {
+					return row, nil
+				}
+			}
+		}
+	}
 	st, err := loadSpaces()
 	if err != nil {
 		return nil, err
@@ -549,8 +576,8 @@ func (d *Daemon) handleDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{
-		"a": map[string]any{"run_id": aID},
-		"b": map[string]any{"run_id": bID},
+		"a":    map[string]any{"run_id": aID},
+		"b":    map[string]any{"run_id": bID},
 		"note": "run summaries unavailable; compare via CLI harnix diff",
 	})
 }

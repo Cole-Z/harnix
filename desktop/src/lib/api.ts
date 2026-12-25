@@ -39,6 +39,7 @@ export interface StreamEvent {
   ts: string
   type: string
   run_id?: string
+  seq?: number
   payload?: Record<string, unknown>
 }
 
@@ -343,7 +344,7 @@ export class HarnixApi {
       if (!raw || raw === '[DONE]') return
       try {
         const ev = JSON.parse(raw) as StreamEvent
-        const seqRaw = ev.payload?.seq
+        const seqRaw = ev.seq ?? ev.payload?.seq
         const seq =
           typeof seqRaw === 'number'
             ? seqRaw

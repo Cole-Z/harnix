@@ -11,23 +11,34 @@ type eventHub struct {
 	mu   sync.RWMutex
 	subs map[string]map[chan StreamEvent]struct{} // runID → subscribers
 	buf  map[string][]StreamEvent                 // runID → history
+	seq  map[string]int64                         // runID → last assigned seq
 }
 
 func newEventHub() *eventHub {
 	return &eventHub{
 		subs: map[string]map[chan StreamEvent]struct{}{},
 		buf:  map[string][]StreamEvent{},
+		seq:  map[string]int64{},
 	}
 }
 
 func (h *eventHub) publish(runID string, typ string, payload map[string]any) {
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	h.mu.Lock()
+	h.seq[runID]++
+	seq := h.seq[runID]
+	if _, ok := payload["seq"]; !ok {
+		payload["seq"] = seq
+	}
 	ev := StreamEvent{
 		TS:      time.Now().UTC(),
 		Type:    typ,
 		RunID:   runID,
+		Seq:     seq,
 		Payload: payload,
 	}
-	h.mu.Lock()
 	buf := append(h.buf[runID], ev)
 	if len(buf) > maxBufferedEvents {
 		buf = append([]StreamEvent(nil), buf[len(buf)-maxBufferedEvents:]...)

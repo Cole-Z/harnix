@@ -26,12 +26,13 @@ type Daemon struct {
 	addr    string
 	version string
 
-	mu        sync.RWMutex
-	runs      map[string]*managedRun
-	approvals map[string]*pendingApproval
+	mu           sync.RWMutex
+	runs         map[string]*managedRun
+	approvals    map[string]*pendingApproval
 	sessionAllow map[string]map[string]bool // runID → tool → allowed for session
-	httpSrv   *http.Server
-	listener  net.Listener
+	httpSrv      *http.Server
+	listener     net.Listener
+	runsWG       sync.WaitGroup
 
 	hub *eventHub
 }
@@ -132,15 +133,32 @@ func (d *Daemon) Start(ctx context.Context) error {
 	}
 }
 
-// Shutdown cancels active runs, stops the HTTP server, and removes discovery when owned.
+// Shutdown cancels active runs, waits for run goroutines to finish writing,
+// stops the HTTP server, and removes discovery when owned.
 func (d *Daemon) Shutdown(ctx context.Context) error {
 	d.cancelAllRuns()
+	d.waitRuns(ctx)
 	var err error
 	if d.httpSrv != nil {
 		err = d.httpSrv.Shutdown(ctx)
 	}
 	_ = d.removeDiscoveryIfOwned()
 	return err
+}
+
+func (d *Daemon) waitRuns(ctx context.Context) {
+	done := make(chan struct{})
+	go func() {
+		d.runsWG.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	case <-timer.C:
+	}
 }
 
 func (d *Daemon) writeDiscovery() error {
@@ -197,10 +215,13 @@ func (d *Daemon) StartTest() (addr string, cleanup func(), err error) {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() { _ = d.httpSrv.Serve(ln) }()
+	var once sync.Once
 	cleanup = func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = d.Shutdown(ctx)
+		once.Do(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = d.Shutdown(ctx)
+		})
 	}
 	return d.Addr(), cleanup, nil
 }

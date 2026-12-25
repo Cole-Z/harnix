@@ -158,7 +158,7 @@ func (d *Daemon) startOneRun(parent context.Context, sp *Space, provName, model,
 	now := time.Now().UTC()
 	mr := &managedRun{
 		summary: RunSummary{
-			ID: id, SpaceID: sp.ID, Status: StatusWorking,
+			ID: id, SpaceID: sp.ID, SpacePath: sp.Path, Status: StatusWorking,
 			Provider: provName, Model: model, Prompt: prompt,
 			CompareOf: compareOf, CompareWith: compareWith,
 			CreatedAt: now, UpdatedAt: now,
@@ -175,6 +175,7 @@ func (d *Daemon) startOneRun(parent context.Context, sp *Space, provName, model,
 		"space_id": sp.ID, "provider": provName, "model": model, "prompt": prompt,
 	})
 
+	d.runsWG.Add(1)
 	go d.executeRun(ctx, mr, sp, provName, model, prompt)
 	mr.mu.Lock()
 	sum := mr.summary
@@ -183,6 +184,7 @@ func (d *Daemon) startOneRun(parent context.Context, sp *Space, provName, model,
 }
 
 func (d *Daemon) executeRun(ctx context.Context, mr *managedRun, sp *Space, provName, model, prompt string) {
+	defer d.runsWG.Done()
 	mr.mu.Lock()
 	runID := mr.summary.ID
 	mr.mu.Unlock()

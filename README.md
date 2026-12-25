@@ -39,6 +39,10 @@ harnix run --mock "Summarize this repository"
 
 ### Run Desktop
 
+Packaged `.dmg` / `.msi` / `.AppImage` builds bundle the `harnix` daemon next to the app binary, so a first launch can start Mission Control with no separate CLI install.
+
+For local development:
+
 ```bash
 # terminal A — persistent daemon (writes ~/.harnix/daemon.json with addr + token)
 CGO_ENABLED=0 go build -o harnix ./cmd/harnix

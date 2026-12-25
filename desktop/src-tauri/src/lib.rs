@@ -145,6 +145,7 @@ fn candidate_sidecar_paths() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            // Tauri externalBin copies the sidecar next to the app executable.
             out.push(dir.join("harnix"));
             out.push(dir.join("harnix.exe"));
             // macOS .app/Contents/MacOS → sibling Resources/harnix

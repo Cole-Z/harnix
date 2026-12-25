@@ -39,21 +39,22 @@ type SpaceStore struct {
 
 // RunSummary is the live/list view of a daemon-managed agent run.
 type RunSummary struct {
-	ID         string    `json:"id"`
-	SpaceID    string    `json:"space_id"`
-	Status     string    `json:"status"`
-	Provider   string    `json:"provider"`
-	Model      string    `json:"model"`
-	Prompt     string    `json:"prompt"`
-	CostUSD    float64   `json:"cost_usd"`
-	TokensIn   int       `json:"tokens_in"`
-	TokensOut  int       `json:"tokens_out"`
-	LatencyMs  int64     `json:"latency_ms"`
-	CompareOf  string    `json:"compare_of,omitempty"`
-	CompareWith string   `json:"compare_with,omitempty"`
-	Error      string    `json:"error,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	ID          string    `json:"id"`
+	SpaceID     string    `json:"space_id"`
+	SpacePath   string    `json:"space_path,omitempty"`
+	Status      string    `json:"status"`
+	Provider    string    `json:"provider"`
+	Model       string    `json:"model"`
+	Prompt      string    `json:"prompt"`
+	CostUSD     float64   `json:"cost_usd"`
+	TokensIn    int       `json:"tokens_in"`
+	TokensOut   int       `json:"tokens_out"`
+	LatencyMs   int64     `json:"latency_ms"`
+	CompareOf   string    `json:"compare_of,omitempty"`
+	CompareWith string    `json:"compare_with,omitempty"`
+	Error       string    `json:"error,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // ApprovalDecision values accepted by POST /v1/approvals/:id.
@@ -77,6 +78,7 @@ type StreamEvent struct {
 	TS      time.Time      `json:"ts"`
 	Type    string         `json:"type"`
 	RunID   string         `json:"run_id,omitempty"`
+	Seq     int64          `json:"seq"`
 	Payload map[string]any `json:"payload,omitempty"`
 }
 

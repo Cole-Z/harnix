@@ -11,6 +11,7 @@
     "typecheck": "tsc -b --noEmit",
     "test": "vitest run",
     "tauri": "tauri",
+    "sidecar": "node scripts/build-sidecar.mjs",
     "lint": "oxlint"
   },
   "dependencies": {

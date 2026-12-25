@@ -6,6 +6,7 @@ Mission Control UI for the Harnix daemon — Vite + React + TypeScript + Tailwin
 
 - Node.js 20+
 - npm
+- Go 1.26+ (builds the bundled `harnix` sidecar)
 - For native builds: Rust toolchain and Tauri system deps (WebKit/GTK on Linux)
 
 ## Web development (against a running daemon)
@@ -42,11 +43,12 @@ Open the Vite URL (default `http://localhost:5173`).
 
 ```bash
 npm install
+npm run sidecar      # writes src-tauri/binaries/harnix-<target-triple>
 npm run tauri dev    # requires @tauri-apps/cli
 npm run tauri build
 ```
 
-The shell window title is **Harnix**. Plugins: dialog, notification.
+The shell window title is **Harnix**. Plugins: dialog, notification. Release installers ship the sidecar beside the app executable so the daemon can start without a separate CLI install.
 
 ## API
 

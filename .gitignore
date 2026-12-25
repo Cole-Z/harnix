@@ -14,5 +14,7 @@ coverage.out
 desktop/node_modules/
 desktop/dist/
 desktop/src-tauri/target/
+desktop/src-tauri/binaries/
+desktop/src-tauri/gen/
 desktop/.env
 desktop/.env.local

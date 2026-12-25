@@ -1147,3 +1147,199 @@ finished:
 		t.Fatalf("trace after restart: %d %s", resp.StatusCode, b)
 	}
 }
+
+func TestShutdownJoinsRunWriters(t *testing.T) {
+	home := t.TempDir()
+	daemon.SetHomeOverride(home)
+	t.Cleanup(func() { daemon.SetHomeOverride("") })
+
+	d, err := daemon.New(daemon.Options{Token: "shutdown-token", Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, cleanup, err := d.StartTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "http://" + addr
+	client := &http.Client{Timeout: 30 * time.Second}
+	token := "shutdown-token"
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "README.md"), []byte("# harnix\n"), 0o644)
+	sp := createSpace(t, client, base, token, dir)
+
+	req := authReq(t, http.MethodPost, base+"/v1/runs", token, daemon.CreateRunRequest{
+		SpaceID: sp.ID, Provider: "mock", Model: "mock-demo", Prompt: "Summarize this repository",
+	})
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 201 {
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		t.Fatalf("create run: %d %s", resp.StatusCode, b)
+	}
+	_ = resp.Body.Close()
+
+	cleanup()
+
+	if err := os.RemoveAll(home); err != nil {
+		t.Fatalf("home dir still busy after shutdown: %v", err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatalf("space dir still busy after shutdown: %v", err)
+	}
+}
+
+func waitRunDone(t *testing.T, client *http.Client, base, token, runID string) daemon.RunSummary {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		req := authReq(t, http.MethodGet, base+"/v1/runs", token, nil)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var runs []daemon.RunSummary
+		_ = json.NewDecoder(resp.Body).Decode(&runs)
+		_ = resp.Body.Close()
+		for _, r := range runs {
+			if r.ID == runID && (r.Status == daemon.StatusDone || r.Status == daemon.StatusError || r.Status == daemon.StatusCanceled) {
+				return r
+			}
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	t.Fatal("run did not finish")
+	return daemon.RunSummary{}
+}
+
+func TestReplayAfterSpaceDeleted(t *testing.T) {
+	_, addr, token, cleanup := testDaemon(t)
+	defer cleanup()
+	base := "http://" + addr
+	client := &http.Client{Timeout: 30 * time.Second}
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "README.md"), []byte("hi"), 0o644)
+	sp := createSpace(t, client, base, token, dir)
+
+	req := authReq(t, http.MethodPost, base+"/v1/runs", token, daemon.CreateRunRequest{
+		SpaceID: sp.ID, Provider: "mock", Model: "mock-demo", Prompt: "keep replay",
+	})
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var run daemon.RunSummary
+	_ = json.NewDecoder(resp.Body).Decode(&run)
+	_ = resp.Body.Close()
+	if run.SpacePath != dir {
+		t.Fatalf("space_path: got %q want %q", run.SpacePath, dir)
+	}
+	finished := waitRunDone(t, client, base, token, run.ID)
+	if finished.SpacePath != dir {
+		t.Fatalf("persisted space_path: got %q", finished.SpacePath)
+	}
+
+	req = authReq(t, http.MethodDelete, base+"/v1/spaces/"+sp.ID, token, nil)
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("delete space: %d", resp.StatusCode)
+	}
+	cleanup()
+
+	d2, err := daemon.New(daemon.Options{Token: token, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr2, cleanup2, err := d2.StartTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup2()
+
+	req = authReq(t, http.MethodGet, "http://"+addr2+"/v1/runs/"+run.ID+"/replay", token, nil)
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != 200 {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("replay after space delete: %d %s", resp.StatusCode, b)
+	}
+	var out map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(out["run_id"]) != run.ID {
+		t.Fatalf("run_id mismatch: %v", out["run_id"])
+	}
+}
+
+func TestDaemonEventsIncludeSeq(t *testing.T) {
+	_, addr, token, cleanup := testDaemon(t)
+	defer cleanup()
+	base := "http://" + addr
+	client := &http.Client{Timeout: 30 * time.Second}
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "README.md"), []byte("# harnix\n"), 0o644)
+	sp := createSpace(t, client, base, token, dir)
+
+	req := authReq(t, http.MethodPost, base+"/v1/runs", token, daemon.CreateRunRequest{
+		SpaceID: sp.ID, Provider: "mock", Model: "mock-demo", Prompt: "seq please",
+	})
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var run daemon.RunSummary
+	_ = json.NewDecoder(resp.Body).Decode(&run)
+	_ = resp.Body.Close()
+	_ = waitRunDone(t, client, base, token, run.ID)
+
+	req = authReq(t, http.MethodGet, base+"/v1/runs/"+run.ID+"/replay", token, nil)
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != 200 {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("replay: %d %s", resp.StatusCode, b)
+	}
+	var out struct {
+		Events []daemon.StreamEvent `json:"events"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Events) == 0 {
+		t.Fatal("expected buffered events")
+	}
+	seen := map[int64]bool{}
+	var sawStart, sawEnd bool
+	for _, ev := range out.Events {
+		if ev.Seq <= 0 {
+			t.Fatalf("event %s missing seq: %+v", ev.Type, ev)
+		}
+		if seen[ev.Seq] {
+			t.Fatalf("duplicate seq %d", ev.Seq)
+		}
+		seen[ev.Seq] = true
+		if ev.Type == "run_start" {
+			sawStart = true
+		}
+		if ev.Type == "run_end" {
+			sawEnd = true
+		}
+	}
+	if !sawStart || !sawEnd {
+		t.Fatalf("missing run_start/run_end in %+v", out.Events)
+	}
+}

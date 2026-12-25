@@ -1,0 +1,67 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --surface: #f4f5f7;
+  --surface-raised: #ffffff;
+  --surface-overlay: #ebedf0;
+  --border: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.14);
+  --fg: #0f172a;
+  --fg-muted: #475569;
+  --fg-faint: #94a3b8;
+  --accent: #0d9488;
+  --noise: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.04'/%3E%3C/svg%3E");
+}
+
+.dark {
+  --surface: #0c0e12;
+  --surface-raised: #14171e;
+  --surface-overlay: #1c2029;
+  --border: rgba(248, 250, 252, 0.06);
+  --border-strong: rgba(248, 250, 252, 0.12);
+  --fg: #e8eaed;
+  --fg-muted: #9aa3b2;
+  --fg-faint: #5c6574;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  @apply bg-surface font-sans text-fg;
+  background-image:
+    var(--noise),
+    linear-gradient(165deg, var(--surface-overlay) 0%, transparent 45%),
+    linear-gradient(15deg, transparent 55%, rgba(13, 148, 136, 0.04) 100%);
+}
+
+@layer components {
+  .panel {
+    @apply rounded-lg border border-border bg-surface-raised shadow-sm;
+  }
+
+  .nav-link {
+    @apply flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-fg-muted transition-colors hover:bg-surface-overlay hover:text-fg;
+  }
+
+  .nav-link-active {
+    @apply bg-accent-muted text-fg font-medium;
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-accent-hover disabled:opacity-50;
+  }
+
+  .btn-ghost {
+    @apply inline-flex items-center justify-center rounded-md border border-border px-3 py-1.5 text-sm text-fg-muted transition-colors hover:border-border-strong hover:text-fg;
+  }
+
+  .input-base {
+    @apply w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-fg placeholder:text-fg-faint focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent;
+  }
+}

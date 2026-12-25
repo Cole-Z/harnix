@@ -1,0 +1,107 @@
+import type { RunSummary, Space } from '../lib/api'
+import { sortAgentsByStatus } from '../lib/sortAgents'
+import { StatusDot } from './StatusDot'
+
+export type NavView = 'studio' | 'connections' | 'observability' | 'guardrails'
+
+const NAV: { id: NavView; label: string }[] = [
+  { id: 'studio', label: 'Studio' },
+  { id: 'connections', label: 'Connections' },
+  { id: 'observability', label: 'Observability' },
+  { id: 'guardrails', label: 'Guardrails' },
+]
+
+interface SidebarProps {
+  runs: RunSummary[]
+  spaces: Space[]
+  activeSpaceId: string | null
+  view: NavView
+  onViewChange: (v: NavView) => void
+  onSelectRun: (id: string) => void
+  onSelectSpace: (id: string) => void
+  onNewSpace: () => void
+}
+
+export function Sidebar({
+  runs,
+  spaces,
+  activeSpaceId,
+  view,
+  onViewChange,
+  onSelectRun,
+  onSelectSpace,
+  onNewSpace,
+}: SidebarProps) {
+  const ordered = sortAgentsByStatus(runs)
+
+  return (
+    <aside className="flex w-60 shrink-0 flex-col border-r border-border bg-surface-raised">
+      <div className="border-b border-border px-3 py-3">
+        <h1 className="text-sm font-semibold tracking-tight text-fg">Harnix</h1>
+        <p className="text-xs text-fg-faint">Mission Control</p>
+      </div>
+
+      <section className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2 py-2">
+        <h2 className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-fg-faint">
+          Agents
+        </h2>
+        <ul className="space-y-0.5">
+          {ordered.length === 0 && (
+            <li className="px-2 py-2 text-xs text-fg-faint">No active runs</li>
+          )}
+          {ordered.map((run) => (
+            <li key={run.id}>
+              <button
+                type="button"
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-surface-overlay"
+                onClick={() => onSelectRun(run.id)}
+              >
+                <StatusDot status={run.status} />
+                <span className="min-w-0 flex-1 truncate font-medium text-fg">{run.model}</span>
+                <span className="shrink-0 font-mono text-[10px] text-fg-faint">{run.provider}</span>
+                <span className="shrink-0 font-mono text-[10px] text-accent">
+                  ${run.cost_usd.toFixed(3)}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+
+        <h2 className="mt-3 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-fg-faint">
+          Spaces
+        </h2>
+        <ul className="space-y-0.5">
+          {spaces.map((s) => (
+            <li key={s.id}>
+              <button
+                type="button"
+                className={`flex w-full items-center rounded-md px-2 py-1.5 text-left text-xs ${
+                  activeSpaceId === s.id ? 'bg-surface-overlay text-fg' : 'text-fg-muted hover:bg-surface-overlay'
+                }`}
+                onClick={() => onSelectSpace(s.id)}
+              >
+                <span className="truncate">{s.name}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        <button type="button" className="btn-ghost mx-1 mt-1 w-[calc(100%-0.5rem)] text-xs" onClick={onNewSpace}>
+          + New Space
+        </button>
+      </section>
+
+      <nav className="border-t border-border p-2">
+        {NAV.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={`nav-link ${view === item.id ? 'nav-link-active' : ''}`}
+            onClick={() => onViewChange(item.id)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </nav>
+    </aside>
+  )
+}

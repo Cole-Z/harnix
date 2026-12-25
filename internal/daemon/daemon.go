@@ -68,7 +68,11 @@ func New(opts Options) (*Daemon, error) {
 }
 
 // Addr returns the bound listen address (host:port).
-func (d *Daemon) Addr() string { return d.addr }
+func (d *Daemon) Addr() string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.addr
+}
 
 // Token returns the bearer token.
 func (d *Daemon) Token() string { return d.token }
@@ -87,7 +91,12 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return err
 	}
 	d.listener = ln
+	d.mu.Lock()
 	d.addr = ln.Addr().String()
+	d.mu.Unlock()
+
+	d.hydrateRunsFromDisk()
+	_, _ = EnsureDefaultSpace()
 
 	if err := d.writeDiscovery(); err != nil {
 		_ = ln.Close()
@@ -123,8 +132,9 @@ func (d *Daemon) Start(ctx context.Context) error {
 	}
 }
 
-// Shutdown stops the HTTP server and removes the discovery file when owned by this PID.
+// Shutdown cancels active runs, stops the HTTP server, and removes discovery when owned.
 func (d *Daemon) Shutdown(ctx context.Context) error {
+	d.cancelAllRuns()
 	var err error
 	if d.httpSrv != nil {
 		err = d.httpSrv.Shutdown(ctx)
@@ -140,7 +150,7 @@ func (d *Daemon) writeDiscovery() error {
 	}
 	df := DiscoveryFile{
 		PID:     os.Getpid(),
-		Addr:    d.addr,
+		Addr:    d.Addr(),
 		Token:   d.token,
 		Version: d.version,
 	}
@@ -174,7 +184,10 @@ func (d *Daemon) StartTest() (addr string, cleanup func(), err error) {
 		return "", nil, err
 	}
 	d.listener = ln
+	d.mu.Lock()
 	d.addr = ln.Addr().String()
+	d.mu.Unlock()
+	d.hydrateRunsFromDisk()
 	if err := d.writeDiscovery(); err != nil {
 		_ = ln.Close()
 		return "", nil, err
@@ -189,5 +202,5 @@ func (d *Daemon) StartTest() (addr string, cleanup func(), err error) {
 		defer cancel()
 		_ = d.Shutdown(ctx)
 	}
-	return d.addr, cleanup, nil
+	return d.Addr(), cleanup, nil
 }

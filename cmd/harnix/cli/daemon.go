@@ -70,10 +70,11 @@ window does not kill active agents.`,
 				}
 			}
 			if d.Addr() != "" {
-				fmt.Fprintf(os.Stderr, "harnix daemon addr=%s version=%s discovery=~/.harnix/daemon.json\n", d.Addr(), Version)
-				if explicit == "" {
-					fmt.Fprintf(os.Stderr, "harnix daemon token=%s\n", d.Token())
+				disc, _ := daemon.DiscoveryFilePath()
+				if disc == "" {
+					disc = "~/.harnix/daemon.json"
 				}
+				fmt.Fprintf(os.Stderr, "harnix daemon addr=%s version=%s discovery=%s\n", d.Addr(), Version, disc)
 			}
 			return <-errCh
 		},

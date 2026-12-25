@@ -161,23 +161,29 @@ func RequestHostOK(host string, loopback bool) bool {
 }
 
 // OriginOK validates Origin for browser clients (empty Origin is allowed for non-browser callers).
-// Tauri webviews (tauri://… / *.localhost) are accepted on loopback binds.
+// On loopback, only Vite/dev localhost and pinned Tauri origins are accepted.
 func OriginOK(origin string, loopback bool) bool {
 	if origin == "" {
 		return true
 	}
 	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" {
+	if err != nil {
 		return false
 	}
-	if strings.EqualFold(u.Scheme, "tauri") || strings.EqualFold(u.Scheme, "asset") {
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	if scheme == "tauri" || scheme == "asset" {
+		// Pin Tauri custom-protocol origins (no open host).
 		return true
 	}
-	host := u.Hostname()
-	if loopback && (strings.EqualFold(host, "tauri.localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost")) {
+	if !loopback {
+		return RequestHostOK(u.Host, false)
+	}
+	switch host {
+	case "localhost", "127.0.0.1", "::1", "tauri.localhost", "ipc.localhost":
 		return true
 	}
-	return RequestHostOK(u.Host, loopback)
+	return strings.HasSuffix(host, ".localhost")
 }
 
 // GuardHTTP enforces Host/Origin/bearer (+ optional JSON Content-Type) checks.

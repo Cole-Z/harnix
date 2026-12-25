@@ -5,6 +5,8 @@ import (
 	"time"
 )
 
+const maxBufferedEvents = 256
+
 type eventHub struct {
 	mu   sync.RWMutex
 	subs map[string]map[chan StreamEvent]struct{} // runID → subscribers
@@ -26,7 +28,11 @@ func (h *eventHub) publish(runID string, typ string, payload map[string]any) {
 		Payload: payload,
 	}
 	h.mu.Lock()
-	h.buf[runID] = append(h.buf[runID], ev)
+	buf := append(h.buf[runID], ev)
+	if len(buf) > maxBufferedEvents {
+		buf = append([]StreamEvent(nil), buf[len(buf)-maxBufferedEvents:]...)
+	}
+	h.buf[runID] = buf
 	var targets []chan StreamEvent
 	for ch := range h.subs[runID] {
 		targets = append(targets, ch)
@@ -44,37 +50,35 @@ func (h *eventHub) publish(runID string, typ string, payload map[string]any) {
 func (h *eventHub) history(runID string) []StreamEvent {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	out := make([]StreamEvent, len(h.buf[runID]))
-	copy(out, h.buf[runID])
+	src := h.buf[runID]
+	out := make([]StreamEvent, len(src))
+	copy(out, src)
 	return out
 }
 
-func (h *eventHub) subscribe(runID string) (<-chan StreamEvent, func()) {
-	ch := make(chan StreamEvent, 256)
+// subscribe registers a live subscriber. History is copied under the same lock
+// so events published between history snapshot and subscription are not lost
+// (subscribe registers first, then copies history for the caller to drain).
+func (h *eventHub) subscribe(runID string) (ch <-chan StreamEvent, hist []StreamEvent, unsub func()) {
+	c := make(chan StreamEvent, maxBufferedEvents)
 	h.mu.Lock()
 	if h.subs[runID] == nil {
 		h.subs[runID] = map[chan StreamEvent]struct{}{}
 	}
-	h.subs[runID][ch] = struct{}{}
-	hist := make([]StreamEvent, len(h.buf[runID]))
+	h.subs[runID][c] = struct{}{}
+	hist = make([]StreamEvent, len(h.buf[runID]))
 	copy(hist, h.buf[runID])
 	h.mu.Unlock()
-	for _, ev := range hist {
-		select {
-		case ch <- ev:
-		default:
-		}
-	}
+
 	var once sync.Once
-	unsub := func() {
+	unsub = func() {
 		once.Do(func() {
 			h.mu.Lock()
 			if m := h.subs[runID]; m != nil {
-				delete(m, ch)
+				delete(m, c)
 			}
 			h.mu.Unlock()
-			// do not close ch — publishers may still race; GC collects after unsub
 		})
 	}
-	return ch, unsub
+	return c, hist, unsub
 }

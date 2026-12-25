@@ -105,6 +105,8 @@ type Options struct {
 	System    string
 	ResumeID  string
 	TraceID   string
+	// RunID forces the run identifier when starting a new run (daemon mode).
+	RunID string
 }
 
 type Harness struct {
@@ -160,7 +162,12 @@ func (h *Harness) Run(ctx context.Context, prompt string) (*State, int) {
 		h.emit(Event{Type: EventRunResume, Payload: map[string]any{"step": h.state.Step, "elapsed_wall_ms": h.state.ElapsedWallMs}})
 		_ = prompt // resume continues from checkpoint messages; CLI prompt ignored
 	} else {
-		id := uuid.NewString()
+		id := h.opts.RunID
+		if id == "" {
+			id = uuid.NewString()
+		} else if err := SafeRunID(id); err != nil {
+			return &State{Status: "failed", ExitCode: ExitFail, LastError: err.Error()}, ExitFail
+		}
 		trace := h.opts.TraceID
 		if trace == "" {
 			trace = strings.ReplaceAll(id, "-", "")
@@ -374,7 +381,7 @@ func (h *Harness) executeTool(ctx context.Context, tc provider.ToolCall) tools.R
 		return h.opts.Tools.Execute(ctx, tc)
 	default:
 		if h.opts.Tools != nil {
-			if res, ok := h.opts.Tools.Authorize(tc); !ok {
+			if res, ok := h.opts.Tools.Authorize(ctx, tc); !ok {
 				return res
 			}
 		}

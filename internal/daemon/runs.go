@@ -25,6 +25,12 @@ type managedRun struct {
 	mu      sync.Mutex
 }
 
+var terminalStatuses = map[string]bool{
+	StatusDone:     true,
+	StatusError:    true,
+	StatusCanceled: true,
+}
+
 func (d *Daemon) listRuns() []RunSummary {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -52,6 +58,13 @@ func (d *Daemon) setRunStatus(id, status string, extra func(*RunSummary)) {
 		return
 	}
 	r.mu.Lock()
+	if terminalStatuses[r.summary.Status] && status != r.summary.Status {
+		// Terminal states are immutable.
+		sum := r.summary
+		r.mu.Unlock()
+		_ = persistRunSummary(sum)
+		return
+	}
 	r.summary.Status = status
 	r.summary.UpdatedAt = time.Now().UTC()
 	if extra != nil {
@@ -59,6 +72,7 @@ func (d *Daemon) setRunStatus(id, status string, extra func(*RunSummary)) {
 	}
 	sum := r.summary
 	r.mu.Unlock()
+	_ = persistRunSummary(sum)
 	d.hub.publish(id, "status", map[string]any{
 		"status": sum.Status, "cost_usd": sum.CostUSD,
 		"tokens_in": sum.TokensIn, "tokens_out": sum.TokensOut,
@@ -121,7 +135,9 @@ func (d *Daemon) createRun(_ context.Context, req CreateRunRequest) (*RunSummary
 		if pr != nil {
 			pr.mu.Lock()
 			pr.summary.CompareWith = secondary.ID
+			sum := pr.summary
 			pr.mu.Unlock()
+			_ = persistRunSummary(sum)
 		}
 		primary.CompareWith = secondary.ID
 	}
@@ -153,18 +169,23 @@ func (d *Daemon) startOneRun(parent context.Context, sp *Space, provName, model,
 	d.runs[id] = mr
 	d.sessionAllow[id] = map[string]bool{}
 	d.mu.Unlock()
+	_ = persistRunSummary(mr.summary)
 
 	d.hub.publish(id, "run_start", map[string]any{
 		"space_id": sp.ID, "provider": provName, "model": model, "prompt": prompt,
 	})
 
 	go d.executeRun(ctx, mr, sp, provName, model, prompt)
+	mr.mu.Lock()
 	sum := mr.summary
+	mr.mu.Unlock()
 	return &sum, nil
 }
 
 func (d *Daemon) executeRun(ctx context.Context, mr *managedRun, sp *Space, provName, model, prompt string) {
+	mr.mu.Lock()
 	runID := mr.summary.ID
+	mr.mu.Unlock()
 	start := time.Now()
 
 	cfg := config.Default()
@@ -172,7 +193,15 @@ func (d *Daemon) executeRun(ctx context.Context, mr *managedRun, sp *Space, prov
 	cfg.Provider.Name = driverName
 	cfg.Model = model
 	cfg.WorkDir = sp.Path
-	pol, _ := loadPolicy()
+	pol, err := loadPolicy()
+	if err != nil {
+		d.setRunStatus(runID, StatusError, func(s *RunSummary) {
+			s.Error = err.Error()
+			s.LatencyMs = time.Since(start).Milliseconds()
+		})
+		d.hub.publish(runID, "error", map[string]any{"error": err.Error()})
+		return
+	}
 	cfg.Tools = config.ToolPolicy{Allow: pol.Allow, Ask: pol.Ask, Deny: pol.Deny}
 
 	apiKey, baseURL := resolveProviderCreds(provName)
@@ -211,14 +240,12 @@ func (d *Daemon) executeRun(ctx context.Context, mr *managedRun, sp *Space, prov
 		payload["step"] = ev.Step
 		payload["seq"] = ev.Seq
 		d.hub.publish(runID, string(ev.Type), payload)
-		if ev.Type == harness.EventModelDone || ev.Type == harness.EventToolEnd {
-			// refresh cost snapshot opportunistically from payload when present
-		}
 	}
 
 	h, err := harness.New(harness.Options{
 		WorkDir: sp.Path, HarnixDir: harnixDir, Config: cfg,
 		Provider: prov, Model: model, Tools: reg, Listener: listener,
+		RunID: runID,
 	})
 	if err != nil {
 		d.setRunStatus(runID, StatusError, func(s *RunSummary) {
@@ -298,7 +325,7 @@ func firstNonEmpty(vals ...string) string {
 }
 
 func (d *Daemon) makeAskFunc(runID string) tools.AskFunc {
-	return func(name string, args map[string]any) bool {
+	return func(ctx context.Context, name string, args map[string]any) bool {
 		d.mu.RLock()
 		sess := d.sessionAllow[runID]
 		d.mu.RUnlock()
@@ -324,9 +351,21 @@ func (d *Daemon) makeAskFunc(runID string) tools.AskFunc {
 			"approval_id": approvalID,
 			"tool":        name,
 			"args":        args,
+			"arguments":   args,
 		})
 
-		decision := <-ch
+		var decision string
+		select {
+		case decision = <-ch:
+		case <-ctx.Done():
+			d.mu.Lock()
+			delete(d.approvals, approvalID)
+			d.mu.Unlock()
+			d.hub.publish(runID, "approval_resolved", map[string]any{
+				"approval_id": approvalID, "decision": DecisionDeny, "tool": name, "canceled": true,
+			})
+			return false
+		}
 
 		d.mu.Lock()
 		delete(d.approvals, approvalID)
@@ -380,9 +419,72 @@ func (d *Daemon) cancelRun(id string) error {
 	if !ok {
 		return fmt.Errorf("run not found")
 	}
+	r.mu.Lock()
+	if terminalStatuses[r.summary.Status] {
+		r.mu.Unlock()
+		return nil
+	}
+	r.mu.Unlock()
+
+	// Deny & clear any pending approvals for this run before canceling.
+	d.mu.Lock()
+	var pending []*pendingApproval
+	for approvalID, pa := range d.approvals {
+		if pa.RunID == id {
+			pending = append(pending, pa)
+			delete(d.approvals, approvalID)
+		}
+	}
+	d.mu.Unlock()
+	for _, pa := range pending {
+		select {
+		case pa.result <- DecisionDeny:
+		default:
+		}
+		d.hub.publish(id, "approval_resolved", map[string]any{
+			"approval_id": pa.ID, "decision": DecisionDeny, "tool": pa.Tool, "canceled": true,
+		})
+	}
+
 	r.cancel()
 	d.setRunStatus(id, StatusCanceled, nil)
 	return nil
+}
+
+func (d *Daemon) cancelAllRuns() {
+	d.mu.RLock()
+	ids := make([]string, 0, len(d.runs))
+	for id := range d.runs {
+		ids = append(ids, id)
+	}
+	d.mu.RUnlock()
+	for _, id := range ids {
+		_ = d.cancelRun(id)
+	}
+}
+
+func (d *Daemon) hydrateRunsFromDisk() {
+	idx, err := loadRunsIndex()
+	if err != nil || idx == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, sum := range idx.Runs {
+		if _, exists := d.runs[sum.ID]; exists {
+			continue
+		}
+		// Restored runs are terminal from the previous process.
+		if !terminalStatuses[sum.Status] {
+			sum.Status = StatusCanceled
+			sum.Error = "daemon restarted"
+			sum.UpdatedAt = time.Now().UTC()
+		}
+		d.runs[sum.ID] = &managedRun{
+			summary: sum,
+			cancel:  func() {},
+		}
+	}
 }
 
 func (d *Daemon) connections() ConnectionsResponse {
@@ -416,7 +518,6 @@ func (d *Daemon) connections() ConnectionsResponse {
 						p.Auth = c.Method
 					}
 				}
-				// openai credentials also cover default openai provider key
 				if !p.Connected && p.ID == "openai" {
 					if c, ok := st.Credentials["openai"]; ok && c.APIKey != "" {
 						p.Connected = true
@@ -433,7 +534,17 @@ func (d *Daemon) connections() ConnectionsResponse {
 	mcpStore, _ := loadMCP()
 	mcp := []MCPConnection{}
 	if mcpStore != nil {
-		mcp = mcpStore.Servers
+		for _, s := range mcpStore.Servers {
+			redacted := s
+			if len(s.Env) > 0 {
+				keys := make(map[string]string, len(s.Env))
+				for k := range s.Env {
+					keys[k] = ""
+				}
+				redacted.Env = keys
+			}
+			mcp = append(mcp, redacted)
+		}
 	}
 
 	agents := []ProviderConnection{
@@ -479,54 +590,52 @@ func (d *Daemon) saveProvider(req ProviderConnectRequest) error {
 }
 
 func (d *Daemon) mutateMCP(req MCPConnectRequest) error {
-	st, err := loadMCP()
-	if err != nil {
-		return err
-	}
-	switch strings.ToLower(req.Action) {
-	case "add":
-		if req.Name == "" {
-			return fmt.Errorf("name required")
-		}
-		for _, s := range st.Servers {
-			if s.Name == req.Name {
-				return fmt.Errorf("mcp server %q already exists", req.Name)
+	return mutateMCPStore(func(st *mcpStore) error {
+		switch strings.ToLower(req.Action) {
+		case "add":
+			if req.Name == "" {
+				return fmt.Errorf("name required")
 			}
-		}
-		enabled := true
-		if req.Enabled != nil {
-			enabled = *req.Enabled
-		}
-		st.Servers = append(st.Servers, MCPConnection{
-			Name: req.Name, Transport: req.Transport, Command: req.Command,
-			URL: req.URL, Env: req.Env, Enabled: enabled,
-		})
-	case "toggle":
-		found := false
-		for i := range st.Servers {
-			if st.Servers[i].Name == req.Name {
-				if req.Enabled != nil {
-					st.Servers[i].Enabled = *req.Enabled
-				} else {
-					st.Servers[i].Enabled = !st.Servers[i].Enabled
+			for _, s := range st.Servers {
+				if s.Name == req.Name {
+					return fmt.Errorf("mcp server %q already exists", req.Name)
 				}
-				found = true
-				break
 			}
-		}
-		if !found {
-			return fmt.Errorf("mcp server %q not found", req.Name)
-		}
-	case "remove":
-		out := st.Servers[:0]
-		for _, s := range st.Servers {
-			if s.Name != req.Name {
-				out = append(out, s)
+			enabled := true
+			if req.Enabled != nil {
+				enabled = *req.Enabled
 			}
+			st.Servers = append(st.Servers, MCPConnection{
+				Name: req.Name, Transport: req.Transport, Command: req.Command,
+				URL: req.URL, Env: req.Env, Enabled: enabled,
+			})
+		case "toggle":
+			found := false
+			for i := range st.Servers {
+				if st.Servers[i].Name == req.Name {
+					if req.Enabled != nil {
+						st.Servers[i].Enabled = *req.Enabled
+					} else {
+						st.Servers[i].Enabled = !st.Servers[i].Enabled
+					}
+					found = true
+					break
+				}
+			}
+			if !found {
+				return fmt.Errorf("mcp server %q not found", req.Name)
+			}
+		case "remove":
+			out := st.Servers[:0]
+			for _, s := range st.Servers {
+				if s.Name != req.Name {
+					out = append(out, s)
+				}
+			}
+			st.Servers = out
+		default:
+			return fmt.Errorf("action must be add|toggle|remove")
 		}
-		st.Servers = out
-	default:
-		return fmt.Errorf("action must be add|toggle|remove")
-	}
-	return saveMCP(st)
+		return nil
+	})
 }

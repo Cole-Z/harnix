@@ -3,9 +3,15 @@ package daemon
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"sync"
+	"time"
+
+	"github.com/google/uuid"
 )
 
 const (
@@ -14,8 +20,9 @@ const (
 )
 
 var (
-	homeMu      sync.Mutex
+	homeMu       sync.Mutex
 	homeOverride string
+	storeMu      sync.Mutex // serializes spaces/mcp/policy/runs persistence
 )
 
 // SetHomeOverride forces ~/.harnix for tests.
@@ -48,6 +55,7 @@ func ensureHome() (string, error) {
 	if err := os.MkdirAll(dir, homeDirPerm); err != nil {
 		return "", err
 	}
+	_ = os.Chmod(dir, homeDirPerm)
 	return dir, nil
 }
 
@@ -56,6 +64,7 @@ func writeJSONAtomic(path string, v any) error {
 	if err := os.MkdirAll(dir, homeDirPerm); err != nil {
 		return err
 	}
+	_ = os.Chmod(dir, homeDirPerm)
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
@@ -65,17 +74,43 @@ func writeJSONAtomic(path string, v any) error {
 		return err
 	}
 	name := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(name)
+		}
+	}()
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		_ = os.Remove(name)
 		return err
 	}
-	_ = tmp.Chmod(homeFilePerm)
+	if err := applyOwnerOnlyPerms(tmp); err != nil {
+		_ = tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(name)
 		return err
 	}
-	return os.Rename(name, path)
+	if err := os.Rename(name, path); err != nil {
+		return err
+	}
+	cleanup = false
+	_ = applyOwnerOnlyPath(path)
+	return nil
+}
+
+func applyOwnerOnlyPerms(f *os.File) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	return f.Chmod(homeFilePerm)
+}
+
+func applyOwnerOnlyPath(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	return os.Chmod(path, homeFilePerm)
 }
 
 func readJSON(path string, v any) error {
@@ -92,6 +127,50 @@ func discoveryPath() (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, "daemon.json"), nil
+}
+
+// DiscoveryFilePath returns the absolute path to ~/.harnix/daemon.json.
+func DiscoveryFilePath() (string, error) {
+	return discoveryPath()
+}
+
+// EnsureDefaultSpace seeds a demo Space when none exist so first-launch Run works.
+func EnsureDefaultSpace() (*Space, error) {
+	path := filepath.Join(mustHome(), "harnix-demo")
+	if wd, err := os.Getwd(); err == nil && wd != "" {
+		path = wd
+	}
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		demo := filepath.Join(mustHome(), "harnix-demo")
+		_ = os.MkdirAll(demo, 0o755)
+		path = demo
+	}
+	var created *Space
+	err := mutateSpaces(func(st *SpaceStore) error {
+		if len(st.Spaces) > 0 {
+			created = &st.Spaces[0]
+			return nil
+		}
+		sp := Space{
+			ID:              uuid.NewString(),
+			Name:            filepath.Base(path),
+			Path:            path,
+			DefaultProvider: "mock",
+			DefaultModel:    "mock-demo",
+		}
+		st.Spaces = append(st.Spaces, sp)
+		created = &sp
+		return nil
+	})
+	return created, err
+}
+
+func mustHome() string {
+	h, err := os.UserHomeDir()
+	if err != nil {
+		return os.TempDir()
+	}
+	return h
 }
 
 func spacesPath() (string, error) {
@@ -118,7 +197,15 @@ func mcpPath() (string, error) {
 	return filepath.Join(dir, "mcp.json"), nil
 }
 
-func loadSpaces() (*SpaceStore, error) {
+func runsIndexPath() (string, error) {
+	dir, err := ensureHome()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "runs.json"), nil
+}
+
+func loadSpacesUnlocked() (*SpaceStore, error) {
 	p, err := spacesPath()
 	if err != nil {
 		return nil, err
@@ -139,12 +226,28 @@ func loadSpaces() (*SpaceStore, error) {
 	return &s, nil
 }
 
-func saveSpaces(s *SpaceStore) error {
+func loadSpaces() (*SpaceStore, error) {
+	storeMu.Lock()
+	defer storeMu.Unlock()
+	return loadSpacesUnlocked()
+}
+
+// mutateSpaces applies fn under the store mutex (read-modify-write atomic).
+func mutateSpaces(fn func(*SpaceStore) error) error {
+	storeMu.Lock()
+	defer storeMu.Unlock()
+	st, err := loadSpacesUnlocked()
+	if err != nil {
+		return err
+	}
+	if err := fn(st); err != nil {
+		return err
+	}
 	p, err := spacesPath()
 	if err != nil {
 		return err
 	}
-	return writeJSONAtomic(p, s)
+	return writeJSONAtomic(p, st)
 }
 
 func defaultPolicy() PolicyView {
@@ -156,6 +259,8 @@ func defaultPolicy() PolicyView {
 }
 
 func loadPolicy() (PolicyView, error) {
+	storeMu.Lock()
+	defer storeMu.Unlock()
 	p, err := policyPath()
 	if err != nil {
 		return PolicyView{}, err
@@ -165,12 +270,15 @@ func loadPolicy() (PolicyView, error) {
 		if os.IsNotExist(err) {
 			return defaultPolicy(), nil
 		}
-		return PolicyView{}, err
+		// fail-closed on corrupt policy
+		return PolicyView{}, fmt.Errorf("corrupt policy.json: %w", err)
 	}
 	return pol, nil
 }
 
 func savePolicy(pol PolicyView) error {
+	storeMu.Lock()
+	defer storeMu.Unlock()
 	p, err := policyPath()
 	if err != nil {
 		return err
@@ -183,7 +291,7 @@ type mcpStore struct {
 	Servers []MCPConnection `json:"servers"`
 }
 
-func loadMCP() (*mcpStore, error) {
+func loadMCPUnlocked() (*mcpStore, error) {
 	p, err := mcpPath()
 	if err != nil {
 		return nil, err
@@ -201,15 +309,86 @@ func loadMCP() (*mcpStore, error) {
 	return &s, nil
 }
 
-func saveMCP(s *mcpStore) error {
+func loadMCP() (*mcpStore, error) {
+	storeMu.Lock()
+	defer storeMu.Unlock()
+	return loadMCPUnlocked()
+}
+
+func mutateMCPStore(fn func(*mcpStore) error) error {
+	storeMu.Lock()
+	defer storeMu.Unlock()
+	st, err := loadMCPUnlocked()
+	if err != nil {
+		return err
+	}
+	if err := fn(st); err != nil {
+		return err
+	}
 	p, err := mcpPath()
 	if err != nil {
 		return err
 	}
-	return writeJSONAtomic(p, s)
+	return writeJSONAtomic(p, st)
 }
 
-// ReadDiscovery loads ~/.harnix/daemon.json if present.
+type runsIndex struct {
+	Version int          `json:"version"`
+	Runs    []RunSummary `json:"runs"`
+}
+
+func loadRunsIndex() (*runsIndex, error) {
+	storeMu.Lock()
+	defer storeMu.Unlock()
+	p, err := runsIndexPath()
+	if err != nil {
+		return nil, err
+	}
+	var idx runsIndex
+	if err := readJSON(p, &idx); err != nil {
+		if os.IsNotExist(err) {
+			return &runsIndex{Version: 1, Runs: []RunSummary{}}, nil
+		}
+		return nil, err
+	}
+	if idx.Runs == nil {
+		idx.Runs = []RunSummary{}
+	}
+	return &idx, nil
+}
+
+func persistRunSummary(sum RunSummary) error {
+	storeMu.Lock()
+	defer storeMu.Unlock()
+	p, err := runsIndexPath()
+	if err != nil {
+		return err
+	}
+	var idx runsIndex
+	if err := readJSON(p, &idx); err != nil {
+		if !os.IsNotExist(err) {
+			return err
+		}
+		idx = runsIndex{Version: 1}
+	}
+	found := false
+	for i := range idx.Runs {
+		if idx.Runs[i].ID == sum.ID {
+			idx.Runs[i] = sum
+			found = true
+			break
+		}
+	}
+	if !found {
+		idx.Runs = append(idx.Runs, sum)
+	}
+	if idx.Version == 0 {
+		idx.Version = 1
+	}
+	return writeJSONAtomic(p, idx)
+}
+
+// ReadDiscovery loads ~/.harnix/daemon.json if present and verifies the process is alive + healthy.
 func ReadDiscovery() (*DiscoveryFile, error) {
 	p, err := discoveryPath()
 	if err != nil {
@@ -222,5 +401,37 @@ func ReadDiscovery() (*DiscoveryFile, error) {
 	if d.Addr == "" || d.Token == "" {
 		return nil, fmt.Errorf("incomplete daemon discovery file")
 	}
+	if d.PID > 0 && !pidAlive(d.PID) {
+		return nil, fmt.Errorf("daemon pid %d not running", d.PID)
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	req, err := http.NewRequest(http.MethodGet, "http://"+d.Addr+"/v1/health", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+d.Token)
+	req.Host = "127.0.0.1"
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("daemon health check failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("daemon health status %d", resp.StatusCode)
+	}
 	return &d, nil
+}
+
+func pidAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		// Best-effort: health check is authoritative on Windows.
+		return true
+	}
+	if _, err := os.Stat(filepath.Join("/proc", strconv.Itoa(pid))); err == nil {
+		return true
+	}
+	return false
 }

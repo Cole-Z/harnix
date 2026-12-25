@@ -46,6 +46,11 @@ func (d *Daemon) routes() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.applyCORS(w, r)
 		if r.Method == http.MethodOptions {
+			// Host check on preflight (AppSec).
+			if !connect.RequestHostOK(r.Host, connect.AddrIsLoopback(d.Addr())) {
+				http.Error(w, "invalid host", http.StatusForbidden)
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -58,7 +63,7 @@ func (d *Daemon) applyCORS(w http.ResponseWriter, r *http.Request) {
 	if origin == "" {
 		return
 	}
-	if !connect.OriginOK(origin, connect.AddrIsLoopback(d.addr)) {
+	if !connect.OriginOK(origin, connect.AddrIsLoopback(d.Addr())) {
 		return
 	}
 	w.Header().Set("Access-Control-Allow-Origin", origin)
@@ -72,7 +77,7 @@ type handlerFunc func(http.ResponseWriter, *http.Request)
 func (d *Daemon) withAuth(requireJSON bool, next handlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		needJSON := requireJSON && (r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch)
-		if !connect.GuardHTTP(w, r, d.addr, d.token, needJSON) {
+		if !connect.GuardHTTP(w, r, d.Addr(), d.token, needJSON) {
 			return
 		}
 		next(w, r)
@@ -105,7 +110,7 @@ func (d *Daemon) handleHealth(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "version": d.version, "addr": d.addr})
+	writeJSON(w, 200, map[string]any{"ok": true, "version": d.version, "addr": d.Addr()})
 }
 
 func (d *Daemon) handleListSpaces(w http.ResponseWriter, r *http.Request) {
@@ -141,18 +146,15 @@ func (d *Daemon) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = filepath.Base(abs)
 	}
-	st, err := loadSpaces()
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
 	sp := Space{
 		ID: uuid.NewString(), Name: name, Path: abs,
 		DefaultProvider: firstNonEmpty(req.DefaultProvider, "mock"),
 		DefaultModel:    firstNonEmpty(req.DefaultModel, "mock-demo"),
 	}
-	st.Spaces = append(st.Spaces, sp)
-	if err := saveSpaces(st); err != nil {
+	if err := mutateSpaces(func(st *SpaceStore) error {
+		st.Spaces = append(st.Spaces, sp)
+		return nil
+	}); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -170,26 +172,26 @@ func (d *Daemon) handleSpaceID(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	st, err := loadSpaces()
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	out := st.Spaces[:0]
 	found := false
-	for _, s := range st.Spaces {
-		if s.ID == id {
-			found = true
-			continue
+	if err := mutateSpaces(func(st *SpaceStore) error {
+		out := st.Spaces[:0]
+		for _, s := range st.Spaces {
+			if s.ID == id {
+				found = true
+				continue
+			}
+			out = append(out, s)
 		}
-		out = append(out, s)
-	}
-	if !found {
-		writeErr(w, 404, "space not found")
-		return
-	}
-	st.Spaces = out
-	if err := saveSpaces(st); err != nil {
+		if !found {
+			return fmt.Errorf("space not found")
+		}
+		st.Spaces = out
+		return nil
+	}); err != nil {
+		if err.Error() == "space not found" {
+			writeErr(w, 404, "space not found")
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -257,6 +259,10 @@ func (d *Daemon) handleRunSub(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleSSE(w http.ResponseWriter, r *http.Request, runID string) {
+	if _, ok := d.getRun(runID); !ok {
+		writeErr(w, 404, "unknown run")
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, 500, "streaming unsupported")
@@ -268,8 +274,17 @@ func (d *Daemon) handleSSE(w http.ResponseWriter, r *http.Request, runID string)
 	w.WriteHeader(200)
 	flusher.Flush()
 
-	ch, unsub := d.hub.subscribe(runID)
+	ch, hist, unsub := d.hub.subscribe(runID)
 	defer unsub()
+
+	writeEv := func(ev StreamEvent) {
+		b, _ := json.Marshal(ev)
+		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, b)
+		flusher.Flush()
+	}
+	for _, ev := range hist {
+		writeEv(ev)
+	}
 
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
@@ -285,9 +300,7 @@ func (d *Daemon) handleSSE(w http.ResponseWriter, r *http.Request, runID string)
 			if !ok {
 				return
 			}
-			b, _ := json.Marshal(ev)
-			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, b)
-			flusher.Flush()
+			writeEv(ev)
 		}
 	}
 }
@@ -538,12 +551,25 @@ func (d *Daemon) handleStats(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+const maxVoiceUploadBytes = 32 << 20
+
+func sanitizeVoiceExt(name string) string {
+	ext := strings.ToLower(filepath.Ext(name))
+	switch ext {
+	case ".webm", ".wav", ".mp3", ".m4a", ".ogg", ".flac", ".mp4", ".mpeg", ".mpga":
+		return ext
+	default:
+		return ".webm"
+	}
+}
+
 func (d *Daemon) handleTranscribe(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, maxVoiceUploadBytes)
+	if err := r.ParseMultipartForm(maxVoiceUploadBytes); err != nil {
 		// also accept raw body with content-type audio/*
 		ct := r.Header.Get("Content-Type")
 		if strings.HasPrefix(ct, "audio/") || ct == "application/octet-stream" {
@@ -553,12 +579,16 @@ func (d *Daemon) handleTranscribe(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			defer func() { _ = os.Remove(tmp.Name()); _ = tmp.Close() }()
-			if _, err := io.Copy(tmp, io.LimitReader(r.Body, 32<<20)); err != nil {
+			if _, err := io.Copy(tmp, r.Body); err != nil {
 				writeErr(w, 400, err.Error())
 				return
 			}
 			_ = tmp.Close()
 			d.doTranscribe(w, r, tmp.Name())
+			return
+		}
+		if strings.Contains(err.Error(), "request body too large") || strings.Contains(err.Error(), "http: request body too large") {
+			writeErr(w, 413, "audio upload exceeds 32MB limit")
 			return
 		}
 		writeErr(w, 400, "multipart form or audio body required")
@@ -573,18 +603,21 @@ func (d *Daemon) handleTranscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = f.Close() }()
-	ext := filepath.Ext(hdr.Filename)
-	if ext == "" {
-		ext = ".webm"
-	}
+	ext := sanitizeVoiceExt(hdr.Filename)
 	tmp, err := os.CreateTemp("", "harnix-voice-*"+ext)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	defer func() { _ = os.Remove(tmp.Name()); _ = tmp.Close() }()
-	if _, err := io.Copy(tmp, f); err != nil {
+	limited := io.LimitReader(f, maxVoiceUploadBytes+1)
+	n, err := io.Copy(tmp, limited)
+	if err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if n > maxVoiceUploadBytes {
+		writeErr(w, 413, "audio upload exceeds 32MB limit")
 		return
 	}
 	_ = tmp.Close()
@@ -593,11 +626,19 @@ func (d *Daemon) handleTranscribe(w http.ResponseWriter, r *http.Request) {
 
 func (d *Daemon) doTranscribe(w http.ResponseWriter, r *http.Request, path string) {
 	vcfg := config.Default().Voice
-	vcfg.STTProvider = "mock"
-	if r.URL.Query().Get("provider") != "" {
-		vcfg.STTProvider = r.URL.Query().Get("provider")
+	q := r.URL.Query().Get("provider")
+	if q != "" {
+		vcfg.STTProvider = q
 	}
-	key, _ := resolveProviderCreds("openai")
+	// Only force mock when explicitly requested; otherwise use configured provider.
+	if vcfg.STTProvider == "" {
+		vcfg.STTProvider = "openai"
+	}
+	keyProv := vcfg.STTProvider
+	if keyProv == "mock" {
+		keyProv = "openai"
+	}
+	key, _ := resolveProviderCreds(keyProv)
 	tr, err := voice.Transcribe(r.Context(), voice.TranscribeOptions{
 		Config: vcfg, APIKey: key, AudioPath: path,
 		MockText: "mock transcript: summarize this repository",

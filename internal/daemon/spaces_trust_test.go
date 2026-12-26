@@ -230,8 +230,15 @@ func TestEnsureDefaultSpaceUsesHarnixDemoNotCwd(t *testing.T) {
 		t.Fatalf("default space must not mirror cwd: %+v", sp)
 	}
 	want := filepath.Join(home, "harnix-demo")
-	if sp.Path != want && !strings.HasPrefix(sp.Path, home+string(filepath.Separator)) {
-		t.Fatalf("expected path under %s, got %s", home, sp.Path)
+	if !sameFSPath(sp.Path, want) {
+		// Fall back: path must still live under the (symlink-resolved) home.
+		homeEval := home
+		if e, err := filepath.EvalSymlinks(home); err == nil {
+			homeEval = e
+		}
+		if !strings.HasPrefix(sp.Path, homeEval+string(filepath.Separator)) && sp.Path != homeEval {
+			t.Fatalf("expected path under %s (or %s), got %s", home, homeEval, sp.Path)
+		}
 	}
 	if sp.Name != "harnix-demo" {
 		t.Fatalf("name=%q", sp.Name)

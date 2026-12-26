@@ -112,7 +112,13 @@ export interface ProviderConnectRequest {
   api_key?: string
   base_url?: string
   oauth?: boolean
-  action?: 'connect' | 'disconnect' | 'update' | 'remove' | 'delete'
+  action?: 'connect' | 'disconnect' | 'update' | 'remove' | 'delete' | 'oauth_login'
+}
+
+export interface ProviderConnectResponse {
+  ok?: boolean
+  login_argv?: string[]
+  login_cmd?: string
 }
 
 export interface MCPConnectRequest {
@@ -295,7 +301,7 @@ export class HarnixApi {
     return this.request('/v1/connections')
   }
 
-  connectProvider(body: ProviderConnectRequest): Promise<void> {
+  connectProvider(body: ProviderConnectRequest): Promise<ProviderConnectResponse> {
     return this.request('/v1/connections/provider', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -476,6 +482,7 @@ export const PROVIDERS = [
   'claude',
   'codex',
   'gemini',
+  'opencode',
   'mock',
   'openai',
   'anthropic',
@@ -487,12 +494,13 @@ export const PROVIDERS = [
 
 export type ProviderId = (typeof PROVIDERS)[number]
 
-export const SUBSCRIPTION_PROVIDERS: ProviderId[] = ['claude', 'codex', 'gemini']
+export const SUBSCRIPTION_PROVIDERS: ProviderId[] = ['claude', 'codex', 'gemini', 'opencode']
 
 export const DEFAULT_MODELS: Record<ProviderId, string> = {
   claude: 'claude-subscription',
   codex: 'codex-subscription',
   gemini: 'gemini-subscription',
+  opencode: 'opencode-subscription',
   mock: 'mock-demo',
   openai: 'gpt-4o-mini',
   anthropic: 'claude-sonnet-4-20250514',
@@ -503,9 +511,10 @@ export const DEFAULT_MODELS: Record<ProviderId, string> = {
 }
 
 export const PROVIDER_LABELS: Record<ProviderId, string> = {
-  claude: 'Claude Code (sub)',
-  codex: 'Codex CLI (sub)',
-  gemini: 'Gemini CLI (sub)',
+  claude: 'Claude Code',
+  codex: 'Codex / ChatGPT',
+  gemini: 'Gemini CLI',
+  opencode: 'OpenCode',
   mock: 'mock',
   openai: 'openai',
   anthropic: 'anthropic',
@@ -513,4 +522,19 @@ export const PROVIDER_LABELS: Record<ProviderId, string> = {
   xai: 'xai',
   openrouter: 'openrouter',
   ollama: 'ollama',
+}
+
+/** Normalize folder paths for client-side Space dedupe (best-effort). */
+export function normalizeFolderPath(path: string): string {
+  let p = path.trim().replace(/\\/g, '/')
+  if (/^[a-zA-Z]:$/.test(p)) p = `${p}/`
+  // Strip trailing slashes except root.
+  if (p.length > 1) p = p.replace(/\/+$/, '')
+  return p
+}
+
+export function pathsLikelySame(a: string, b: string): boolean {
+  const na = normalizeFolderPath(a).toLowerCase()
+  const nb = normalizeFolderPath(b).toLowerCase()
+  return na === nb
 }

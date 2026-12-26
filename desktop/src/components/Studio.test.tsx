@@ -5,6 +5,7 @@ import type { StreamEvent } from '../lib/api'
 
 const subscribeRunEvents = vi.fn()
 const createRun = vi.fn()
+const setSpaceTrust = vi.fn()
 
 vi.mock('../lib/api', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../lib/api')>()
@@ -17,7 +18,7 @@ vi.mock('../lib/api', async (importOriginal) => {
       cancelRun: vi.fn(),
       respondApproval: vi.fn(),
       transcribeVoice: vi.fn(),
-      setSpaceTrust: vi.fn(),
+      setSpaceTrust: (...args: unknown[]) => setSpaceTrust(...args),
     },
   }
 })
@@ -35,6 +36,7 @@ describe('Studio', () => {
     subscribeRunEvents.mockReset()
     subscribeRunEvents.mockReturnValue(() => {})
     createRun.mockReset()
+    setSpaceTrust.mockReset()
   })
 
   it('isolates transcript events per chat session tab', async () => {
@@ -134,6 +136,51 @@ describe('Studio', () => {
     fireEvent.keyDown(ta, { key: 'Enter', shiftKey: false })
     await waitFor(() => {
       expect(createRun).toHaveBeenCalled()
+    })
+  })
+
+  it('trusts a folder via Trust Folder and surfaces API errors', async () => {
+    setSpaceTrust.mockResolvedValue({
+      id: 's1',
+      name: 'Desktop',
+      path: '/Users/cole/Desktop',
+      trust: 'trusted',
+    })
+    const onSpaceUpdated = vi.fn()
+    const { getByRole, queryByText, rerender } = render(
+      <Studio
+        spaces={[{ id: 's1', name: 'Desktop', path: '/Users/cole/Desktop', trust: 'untrusted' }]}
+        activeSpaceId="s1"
+        runs={[]}
+        selectedRunId={null}
+        onRunCreated={vi.fn()}
+        onRefreshRuns={vi.fn()}
+        onSpaceUpdated={onSpaceUpdated}
+      />,
+    )
+
+    expect(queryByText(/Trust this folder/i)).toBeInTheDocument()
+    fireEvent.click(getByRole('button', { name: /Trust Folder/i }))
+    await waitFor(() => {
+      expect(setSpaceTrust).toHaveBeenCalledWith('s1', 'trusted')
+      expect(onSpaceUpdated).toHaveBeenCalled()
+    })
+
+    setSpaceTrust.mockRejectedValueOnce(new Error('daemon offline'))
+    rerender(
+      <Studio
+        spaces={[{ id: 's1', name: 'Desktop', path: '/Users/cole/Desktop', trust: 'untrusted' }]}
+        activeSpaceId="s1"
+        runs={[]}
+        selectedRunId={null}
+        onRunCreated={vi.fn()}
+        onRefreshRuns={vi.fn()}
+        onSpaceUpdated={onSpaceUpdated}
+      />,
+    )
+    fireEvent.click(getByRole('button', { name: /Trust Folder/i }))
+    await waitFor(() => {
+      expect(queryByText(/daemon offline/i)).toBeInTheDocument()
     })
   })
 })

@@ -113,12 +113,13 @@ export function SetupGuide({
                     <p className="text-[10px] font-semibold uppercase tracking-wider text-fg-faint">
                       Recommended · Use your existing subscription
                     </p>
-                    <div className="grid gap-2 sm:grid-cols-3">
+                    <div className="grid gap-2 sm:grid-cols-2">
                       {(
                         [
                           ['claude', 'Claude Code'],
-                          ['codex', 'Codex CLI'],
+                          ['codex', 'Codex / ChatGPT'],
                           ['gemini', 'Gemini CLI'],
+                          ['opencode', 'OpenCode'],
                         ] as const
                       ).map(([id, label]) => (
                         <button
@@ -142,7 +143,7 @@ export function SetupGuide({
                         onConnectApiKeys()
                       }}
                     >
-                      API key / Ollama instead →
+                      Open Agents · API key / Ollama →
                     </button>
                   </div>
                 )}

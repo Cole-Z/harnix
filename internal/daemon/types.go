@@ -37,7 +37,8 @@ type Space struct {
 	DefaultProvider string `json:"default_provider,omitempty"`
 	DefaultModel    string `json:"default_model,omitempty"`
 	// Trust is untrusted | read_only | trusted. Empty means untrusted.
-	Trust string `json:"trust,omitempty"`
+	// Always serialized so clients never miss a trust transition.
+	Trust string `json:"trust"`
 }
 
 // SpaceStore is persisted as ~/.harnix/spaces.json.
@@ -180,8 +181,15 @@ type ProviderConnectRequest struct {
 	APIKey   string `json:"api_key,omitempty"`
 	BaseURL  string `json:"base_url,omitempty"`
 	OAuth    bool   `json:"oauth,omitempty"`
-	// Action is "connect" (default) or "disconnect" to remove stored credentials.
+	// Action is connect (default), disconnect/remove/delete, or oauth_login.
 	Action string `json:"action,omitempty"`
+}
+
+// ProviderConnectResponse is returned by POST /v1/connections/provider.
+type ProviderConnectResponse struct {
+	OK        bool     `json:"ok"`
+	LoginArgv []string `json:"login_argv,omitempty"`
+	LoginCmd  string   `json:"login_cmd,omitempty"`
 }
 
 // MCPConnectRequest is POST /v1/connections/mcp.

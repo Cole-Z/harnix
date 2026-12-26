@@ -3,11 +3,11 @@ import { sortAgentsByStatus } from '../lib/sortAgents'
 import type { ThemeMode } from '../lib/theme'
 import { StatusDot } from './StatusDot'
 
-export type NavView = 'studio' | 'connections' | 'observability' | 'guardrails'
+export type NavView = 'studio' | 'agents' | 'observability' | 'guardrails'
 
 const NAV: { id: NavView; label: string }[] = [
   { id: 'studio', label: 'Studio' },
-  { id: 'connections', label: 'Connections' },
+  { id: 'agents', label: 'Agents' },
   { id: 'observability', label: 'Observability' },
   { id: 'guardrails', label: 'Guardrails' },
 ]

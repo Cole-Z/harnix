@@ -63,6 +63,8 @@ export function Studio({
   const [closedSessions, setClosedSessions] = useState<Set<string>>(() => new Set())
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [draftSessionId, setDraftSessionId] = useState<string | null>(null)
+  const [trustError, setTrustError] = useState<string | null>(null)
+  const [trustBusy, setTrustBusy] = useState(false)
   const mediaRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -119,6 +121,10 @@ export function Studio({
       textareaRef.current?.focus()
     }
   }, [focusComposerToken])
+
+  useEffect(() => {
+    setTrustError(null)
+  }, [space?.id])
 
   const sessionTab = tabs.find((t) => t.id === activeSessionId)
   const sessionRuns = useMemo(() => {
@@ -319,13 +325,24 @@ export function Studio({
 
   const setTrust = async (next: TrustLevel) => {
     if (!space) return
+    setTrustBusy(true)
+    setTrustError(null)
+    // Optimistic UI so the banner clears immediately when the daemon accepts.
+    onSpaceUpdated?.({ ...space, trust: next })
     try {
       const updated = await api.setSpaceTrust(space.id, next)
+      const trust = trustOf(updated)
       markSetupStep('workspace')
-      onSpaceUpdated?.(updated)
+      onSpaceUpdated?.({ ...updated, trust })
       onRefreshRuns()
     } catch (e) {
+      // Roll back optimistic trust on failure.
+      onSpaceUpdated?.({ ...space, trust: space.trust ?? 'untrusted' })
+      const msg = e instanceof Error ? e.message : String(e)
+      setTrustError(msg || 'Could not update workspace trust')
       console.error(e)
+    } finally {
+      setTrustBusy(false)
     }
   }
 
@@ -359,7 +376,7 @@ export function Studio({
           <span className="truncate font-mono text-[10px] text-fg-faint" title={space.path}>
             {space.path}
           </span>
-          <TrustBadge trust={trust} onChange={(t) => void setTrust(t)} />
+          <TrustBadge trust={trust} disabled={trustBusy} onChange={(t) => void setTrust(t)} />
           {onOpenSetupGuide && (
             <button type="button" className="btn-ghost ml-auto text-[10px]" onClick={onOpenSetupGuide}>
               Setup Guide
@@ -455,7 +472,17 @@ export function Studio({
       )}
 
       {space && blockedByTrust && (
-        <TrustDialog path={space.path} onTrust={(t) => void setTrust(t)} />
+        <TrustDialog
+          path={space.path}
+          busy={trustBusy}
+          error={trustError}
+          onTrust={(t) => void setTrust(t)}
+        />
+      )}
+      {space && !blockedByTrust && trustError && (
+        <div className="mx-4 mt-3 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs text-red-700 dark:text-red-300">
+          {trustError}
+        </div>
       )}
 
       <div className="border-b border-border px-4 py-3">
@@ -510,9 +537,11 @@ export function Studio({
 function TrustBadge({
   trust,
   onChange,
+  disabled,
 }: {
   trust: TrustLevel
   onChange: (t: TrustLevel) => void
+  disabled?: boolean
 }) {
   const label =
     trust === 'trusted' ? 'Trusted' : trust === 'read_only' ? 'Read-Only' : 'Untrusted'
@@ -525,8 +554,9 @@ function TrustBadge({
   return (
     <div className="relative">
       <select
-        className={`cursor-pointer appearance-none rounded-md border-0 py-0.5 pl-2 pr-6 text-[10px] font-semibold uppercase tracking-wide outline-none ${color}`}
+        className={`cursor-pointer appearance-none rounded-md border-0 py-0.5 pl-2 pr-6 text-[10px] font-semibold uppercase tracking-wide outline-none ${color} disabled:cursor-wait disabled:opacity-70`}
         value={trust}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.value as TrustLevel)}
         aria-label="Workspace trust"
         title="Workspace trust"
@@ -543,7 +573,17 @@ function TrustBadge({
   )
 }
 
-function TrustDialog({ path, onTrust }: { path: string; onTrust: (t: TrustLevel) => void }) {
+function TrustDialog({
+  path,
+  onTrust,
+  busy,
+  error,
+}: {
+  path: string
+  onTrust: (t: TrustLevel) => void
+  busy?: boolean
+  error?: string | null
+}) {
   return (
     <div className="mx-4 mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
       <p className="font-medium text-fg">Trust this folder?</p>
@@ -552,11 +592,26 @@ function TrustDialog({ path, onTrust }: { path: string; onTrust: (t: TrustLevel)
         Agents can only run after you trust this workspace. Harnix enforces this in the daemon — not
         just the UI.
       </p>
+      {error && (
+        <p className="mt-2 text-xs text-red-700 dark:text-red-300" role="alert">
+          {error}
+        </p>
+      )}
       <div className="mt-3 flex flex-wrap gap-2">
-        <button type="button" className="btn-primary text-xs" onClick={() => onTrust('trusted')}>
-          Trust Folder
+        <button
+          type="button"
+          className="btn-primary text-xs"
+          disabled={busy}
+          onClick={() => onTrust('trusted')}
+        >
+          {busy ? 'Updating…' : 'Trust Folder'}
         </button>
-        <button type="button" className="btn-ghost text-xs" onClick={() => onTrust('read_only')}>
+        <button
+          type="button"
+          className="btn-ghost text-xs"
+          disabled={busy}
+          onClick={() => onTrust('read_only')}
+        >
           Read-Only
         </button>
       </div>

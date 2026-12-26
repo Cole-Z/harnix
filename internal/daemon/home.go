@@ -136,26 +136,87 @@ func DiscoveryFilePath() (string, error) {
 	return discoveryPath()
 }
 
+// isFilesystemRoot reports path that must not become a default workspace
+// (GUI apps often start with cwd "/").
+func isFilesystemRoot(p string) bool {
+	clean := filepath.Clean(strings.TrimSpace(p))
+	if clean == "" || clean == "." {
+		return true
+	}
+	if clean == string(filepath.Separator) {
+		return true
+	}
+	if vol := filepath.VolumeName(clean); vol != "" {
+		rest := strings.TrimPrefix(clean, vol)
+		if rest == `\` || rest == `/` || rest == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeSpacePath returns an absolute, cleaned directory path for Spaces.
+// Symlink evaluation is best-effort so identical folders reuse one Space.
+func normalizeSpacePath(path string) (string, error) {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return "", fmt.Errorf("path required")
+	}
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", err
+	}
+	abs = filepath.Clean(abs)
+	if eval, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = eval
+	}
+	return abs, nil
+}
+
+func sameSpacePath(a, b string) bool {
+	na, errA := normalizeSpacePath(a)
+	nb, errB := normalizeSpacePath(b)
+	if errA != nil || errB != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(na, nb)
+	}
+	return na == nb
+}
+
 // EnsureDefaultSpace seeds a demo Space when none exist so first-launch Run works.
+// macOS/Windows GUI launches often have cwd "/" or a drive root — never use those.
 func EnsureDefaultSpace() (*Space, error) {
-	path := filepath.Join(mustHome(), "harnix-demo")
-	if wd, err := os.Getwd(); err == nil && wd != "" {
+	homeHarnix, err := HomeDir()
+	if err != nil {
+		homeHarnix = filepath.Join(mustHome(), ".harnix")
+	}
+	path := filepath.Join(homeHarnix, "harnix-demo")
+	if wd, err := os.Getwd(); err == nil && wd != "" && !isFilesystemRoot(wd) {
 		path = wd
 	}
 	if err := os.MkdirAll(path, 0o755); err != nil {
-		demo := filepath.Join(mustHome(), "harnix-demo")
+		demo := filepath.Join(homeHarnix, "harnix-demo")
 		_ = os.MkdirAll(demo, 0o755)
 		path = demo
 	}
+	if norm, err := normalizeSpacePath(path); err == nil {
+		path = norm
+	}
 	var created *Space
-	err := mutateSpaces(func(st *SpaceStore) error {
+	err = mutateSpaces(func(st *SpaceStore) error {
 		if len(st.Spaces) > 0 {
 			created = &st.Spaces[0]
 			return nil
 		}
+		name := filepath.Base(path)
+		if name == "" || name == string(filepath.Separator) || isFilesystemRoot(path) {
+			name = "harnix-demo"
+		}
 		sp := Space{
 			ID:              uuid.NewString(),
-			Name:            filepath.Base(path),
+			Name:            name,
 			Path:            path,
 			DefaultProvider: "mock",
 			DefaultModel:    "mock-demo",

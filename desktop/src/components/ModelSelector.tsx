@@ -1,4 +1,10 @@
-import { DEFAULT_MODELS, PROVIDER_LABELS, PROVIDERS, type ProviderId } from '../lib/api'
+import {
+  DEFAULT_MODELS,
+  PROVIDER_LABELS,
+  PROVIDERS,
+  SUBSCRIPTION_PROVIDERS,
+  type ProviderId,
+} from '../lib/api'
 
 interface ModelSelectorProps {
   provider: ProviderId
@@ -15,7 +21,7 @@ export function ModelSelector({
   onModelChange,
   compact,
 }: ModelSelectorProps) {
-  const isSub = provider === 'claude' || provider === 'codex' || provider === 'gemini'
+  const isSub = (SUBSCRIPTION_PROVIDERS as readonly string[]).includes(provider)
   return (
     <div
       className={`inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 font-mono text-xs ${compact ? '' : 'text-sm'}`}
@@ -30,19 +36,23 @@ export function ModelSelector({
         }}
         aria-label="Provider"
       >
-        <optgroup label="Subscription CLIs">
-          {PROVIDERS.filter((p) => p === 'claude' || p === 'codex' || p === 'gemini').map((p) => (
-            <option key={p} value={p}>
-              {PROVIDER_LABELS[p]}
-            </option>
-          ))}
+        <optgroup label="Subscription agents">
+          {PROVIDERS.filter((p) => (SUBSCRIPTION_PROVIDERS as readonly string[]).includes(p)).map(
+            (p) => (
+              <option key={p} value={p}>
+                {PROVIDER_LABELS[p]}
+              </option>
+            ),
+          )}
         </optgroup>
         <optgroup label="API / local">
-          {PROVIDERS.filter((p) => p !== 'claude' && p !== 'codex' && p !== 'gemini').map((p) => (
-            <option key={p} value={p}>
-              {PROVIDER_LABELS[p]}
-            </option>
-          ))}
+          {PROVIDERS.filter((p) => !(SUBSCRIPTION_PROVIDERS as readonly string[]).includes(p)).map(
+            (p) => (
+              <option key={p} value={p}>
+                {PROVIDER_LABELS[p]}
+              </option>
+            ),
+          )}
         </optgroup>
       </select>
       {!isSub && (

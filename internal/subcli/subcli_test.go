@@ -10,7 +10,7 @@ import (
 )
 
 func TestLookupSpec(t *testing.T) {
-	for _, id := range []string{"claude", "claude-code", "codex", "gemini", "gemini-cli"} {
+	for _, id := range []string{"claude", "claude-code", "codex", "gemini", "gemini-cli", "opencode", "chatgpt"} {
 		if _, ok := LookupSpec(id); !ok {
 			t.Fatalf("expected lookup %q", id)
 		}

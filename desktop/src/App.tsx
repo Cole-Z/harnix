@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Connections } from './components/Connections'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Agents } from './components/Agents'
 import { CreateSpaceModal } from './components/CreateSpaceModal'
 import { Guardrails } from './components/Guardrails'
 import { Observability } from './components/Observability'
 import { SetupGuide } from './components/SetupGuide'
 import { Sidebar, type NavView } from './components/Sidebar'
 import { Studio } from './components/Studio'
-import { api, type ProviderId, type RunSummary, type Space } from './lib/api'
+import { api, pathsLikelySame, type ProviderId, type RunSummary, type Space } from './lib/api'
 import {
   getCompletedSteps,
   isSetupComplete,
@@ -39,14 +39,17 @@ export default function App() {
   const [highlightSub, setHighlightSub] = useState<string | null>(null)
   const [hasRealConnection, setHasRealConnection] = useState(false)
   const [focusComposerToken, setFocusComposerToken] = useState(0)
+  const refreshSeq = useRef(0)
 
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeq.current
     try {
       const [r, s, c] = await Promise.all([
         api.listRuns(),
         api.listSpaces(),
         api.getConnections().catch(() => null),
       ])
+      if (seq !== refreshSeq.current) return
       setRuns(r)
       setSpaces(s)
       if (!activeSpaceId && s[0]) setActiveSpaceId(s[0].id)
@@ -93,6 +96,14 @@ export default function App() {
       if (!picked) return
       path = picked
     }
+    const existing = spaces.find((s) => pathsLikelySame(s.path, path))
+    if (existing) {
+      setActiveSpaceId(existing.id)
+      setView('studio')
+      setShowSetup(false)
+      setCreateOpen(false)
+      return
+    }
     const name = path.split(/[/\\]/).filter(Boolean).pop() ?? 'Space'
     setCreatePath(path)
     setCreateName(name)
@@ -104,6 +115,14 @@ export default function App() {
     setCreateBusy(true)
     setCreateError(null)
     try {
+      const existing = spaces.find((s) => pathsLikelySame(s.path, path))
+      if (existing) {
+        setActiveSpaceId(existing.id)
+        setCreateOpen(false)
+        setView('studio')
+        setShowSetup(false)
+        return
+      }
       const s = await api.createSpace({
         name,
         path,
@@ -111,9 +130,14 @@ export default function App() {
         default_model: 'mock-demo',
         trust: 'untrusted',
       })
-      setSpaces((prev) => [...prev, s])
+      setSpaces((prev) => {
+        if (prev.some((x) => x.id === s.id)) {
+          return prev.map((x) => (x.id === s.id ? s : x))
+        }
+        const withoutDupPath = prev.filter((x) => !pathsLikelySame(x.path, s.path))
+        return [...withoutDupPath, s]
+      })
       setActiveSpaceId(s.id)
-      markSetupStep('workspace')
       setSetupSteps(getCompletedSteps())
       setView('studio')
       setShowSetup(false)
@@ -161,12 +185,12 @@ export default function App() {
             hasTrustedSpace={spaces.some(spaceTrusted)}
             onConnectSubscription={(id: ProviderId) => {
               setHighlightSub(id)
-              setView('connections')
+              setView('agents')
               setShowSetup(false)
             }}
             onConnectApiKeys={() => {
               setHighlightSub(null)
-              setView('connections')
+              setView('agents')
               setShowSetup(false)
             }}
             onPickWorkspace={() => void beginCreateSpace()}
@@ -196,14 +220,17 @@ export default function App() {
                 onRefreshRuns={refresh}
                 onCreateSpaceRequest={() => void beginCreateSpace()}
                 onSpaceUpdated={(sp) => {
-                  setSpaces((prev) => prev.map((s) => (s.id === sp.id ? sp : s)))
-                  setSetupSteps(getCompletedSteps())
+                  setSpaces((prev) => prev.map((s) => (s.id === sp.id ? { ...s, ...sp } : s)))
+                  if (spaceTrusted(sp)) {
+                    markSetupStep('workspace')
+                    setSetupSteps(getCompletedSteps())
+                  }
                 }}
                 onOpenSetupGuide={openSetup}
                 focusComposerToken={focusComposerToken}
               />
             )}
-            {view === 'connections' && <Connections highlightSubscription={highlightSub} />}
+            {view === 'agents' && <Agents highlightSubscription={highlightSub} />}
             {view === 'observability' && (
               <Observability runs={runs} selectedRunId={selectedRunId} />
             )}

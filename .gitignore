@@ -1,5 +1,6 @@
 /harnix
 /harnix.exe
+/bin/
 /dist/
 /.harnix/
 *.db

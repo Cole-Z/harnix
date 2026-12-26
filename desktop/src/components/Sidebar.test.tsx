@@ -35,6 +35,7 @@ describe('Sidebar', () => {
       />,
     )
     expect(screen.getByText('Studio')).toBeInTheDocument()
+    expect(screen.getByText('Agents')).toBeInTheDocument()
     expect(screen.getByText('mock-demo')).toBeInTheDocument()
     expect(screen.getByText(/Working/)).toBeInTheDocument()
     expect(screen.getByText('Default')).toBeInTheDocument()

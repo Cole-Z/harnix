@@ -18,6 +18,26 @@ import (
 	"github.com/Cole-Z/harnix/internal/daemon"
 )
 
+// sameFSPath compares paths after Abs + EvalSymlinks (macOS /var vs /private/var,
+// Windows short vs long temp paths).
+func sameFSPath(a, b string) bool {
+	na, errA := filepath.Abs(a)
+	nb, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	if ea, err := filepath.EvalSymlinks(na); err == nil {
+		na = ea
+	}
+	if eb, err := filepath.EvalSymlinks(nb); err == nil {
+		nb = eb
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(na, nb)
+	}
+	return na == nb
+}
+
 func testDaemon(t *testing.T) (*daemon.Daemon, string, string, func()) {
 	t.Helper()
 	home := t.TempDir()
@@ -1235,12 +1255,13 @@ func TestReplayAfterSpaceDeleted(t *testing.T) {
 	var run daemon.RunSummary
 	_ = json.NewDecoder(resp.Body).Decode(&run)
 	_ = resp.Body.Close()
-	if run.SpacePath != dir {
-		t.Fatalf("space_path: got %q want %q", run.SpacePath, dir)
+	// createSpace canonicalizes via Abs+EvalSymlinks (macOS /var→/private/var, Windows 8.3).
+	if !sameFSPath(run.SpacePath, dir) {
+		t.Fatalf("space_path: got %q want %q (or symlink-equivalent)", run.SpacePath, dir)
 	}
 	finished := waitRunDone(t, client, base, token, run.ID)
-	if finished.SpacePath != dir {
-		t.Fatalf("persisted space_path: got %q", finished.SpacePath)
+	if !sameFSPath(finished.SpacePath, dir) {
+		t.Fatalf("persisted space_path: got %q want equivalent of %q", finished.SpacePath, dir)
 	}
 
 	req = authReq(t, http.MethodDelete, base+"/v1/spaces/"+sp.ID, token, nil)

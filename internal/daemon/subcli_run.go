@@ -121,7 +121,9 @@ func trimErr(s string) string {
 }
 
 func subscriptionConnection(st subcli.Status) ProviderConnection {
-	connected := st.Installed
+	// Only mark connected when we have a positive auth probe (e.g. codex login status).
+	// Otherwise leave connected=false so the UI prompts Sign In while still showing Installed.
+	connected := false
 	if st.AuthOK != nil {
 		connected = st.Installed && *st.AuthOK
 	}

@@ -120,7 +120,12 @@ func (d *Daemon) handleListSpaces(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, st.Spaces)
+	out := make([]Space, len(st.Spaces))
+	for i := range st.Spaces {
+		out[i] = st.Spaces[i]
+		out[i].Trust = spaceTrust(&st.Spaces[i])
+	}
+	writeJSON(w, 200, out)
 }
 
 func (d *Daemon) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
@@ -129,12 +134,7 @@ func (d *Daemon) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid json")
 		return
 	}
-	path := strings.TrimSpace(req.Path)
-	if path == "" {
-		writeErr(w, 400, "path required")
-		return
-	}
-	abs, err := filepath.Abs(path)
+	abs, err := normalizeSpacePath(req.Path)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -144,8 +144,11 @@ func (d *Daemon) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimSpace(req.Name)
-	if name == "" {
+	if name == "" || name == string(filepath.Separator) || isFilesystemRoot(abs) {
 		name = filepath.Base(abs)
+		if name == "" || name == string(filepath.Separator) || isFilesystemRoot(abs) {
+			name = "workspace"
+		}
 	}
 	trust := TrustUntrusted
 	if req.Trust != "" {
@@ -156,20 +159,41 @@ func (d *Daemon) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 		}
 		trust = t
 	}
-	sp := Space{
-		ID: uuid.NewString(), Name: name, Path: abs,
-		DefaultProvider: firstNonEmpty(req.DefaultProvider, "mock"),
-		DefaultModel:    firstNonEmpty(req.DefaultModel, "mock-demo"),
-		Trust:           trust,
-	}
+
+	var out Space
+	reused := false
 	if err := mutateSpaces(func(st *SpaceStore) error {
+		for i := range st.Spaces {
+			if sameSpacePath(st.Spaces[i].Path, abs) {
+				// Reuse existing Space for the same folder (no duplicates).
+				if name != "" && st.Spaces[i].Name != name && strings.TrimSpace(req.Name) != "" {
+					st.Spaces[i].Name = name
+				}
+				// Normalize stored path to the canonical form.
+				st.Spaces[i].Path = abs
+				out = st.Spaces[i]
+				reused = true
+				return nil
+			}
+		}
+		sp := Space{
+			ID: uuid.NewString(), Name: name, Path: abs,
+			DefaultProvider: firstNonEmpty(req.DefaultProvider, "mock"),
+			DefaultModel:    firstNonEmpty(req.DefaultModel, "mock-demo"),
+			Trust:           trust,
+		}
 		st.Spaces = append(st.Spaces, sp)
+		out = sp
 		return nil
 	}); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 201, sp)
+	if reused {
+		writeJSON(w, 200, out)
+		return
+	}
+	writeJSON(w, 201, out)
 }
 
 func (d *Daemon) handleSpaceID(w http.ResponseWriter, r *http.Request) {
@@ -220,6 +244,11 @@ func (d *Daemon) handleSpaceID(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleSpaceTrust(w http.ResponseWriter, r *http.Request, id string) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		writeErr(w, 404, "space not found")
+		return
+	}
 	var req SpaceTrustRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeErr(w, 400, "invalid json")
@@ -230,13 +259,16 @@ func (d *Daemon) handleSpaceTrust(w http.ResponseWriter, r *http.Request, id str
 		writeErr(w, 400, err.Error())
 		return
 	}
-	var updated *Space
+	var updated Space
+	found := false
 	if err := mutateSpaces(func(st *SpaceStore) error {
 		for i := range st.Spaces {
 			if st.Spaces[i].ID == id {
 				st.Spaces[i].Trust = trust
-				cp := st.Spaces[i]
-				updated = &cp
+				// Re-normalize empty/legacy trust representations on write.
+				st.Spaces[i].Trust = spaceTrust(&st.Spaces[i])
+				updated = st.Spaces[i]
+				found = true
 				return nil
 			}
 		}
@@ -247,6 +279,10 @@ func (d *Daemon) handleSpaceTrust(w http.ResponseWriter, r *http.Request, id str
 			return
 		}
 		writeErr(w, 500, err.Error())
+		return
+	}
+	if !found {
+		writeErr(w, 404, "space not found")
 		return
 	}
 	writeJSON(w, 200, updated)
@@ -396,11 +432,12 @@ func (d *Daemon) handleProviderConnect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid json")
 		return
 	}
-	if err := d.saveProvider(req); err != nil {
+	resp, err := d.saveProvider(req)
+	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	writeJSON(w, 200, resp)
 }
 
 func (d *Daemon) handleMCPConnect(w http.ResponseWriter, r *http.Request) {

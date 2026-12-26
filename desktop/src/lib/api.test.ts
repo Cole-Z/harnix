@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { buildApiUrl, resolveApiBase, STORAGE_ADDR } from './api'
+import {
+  buildApiUrl,
+  normalizeFolderPath,
+  pathsLikelySame,
+  resolveApiBase,
+  STORAGE_ADDR,
+} from './api'
 
 describe('api URL building', () => {
   afterEach(() => {
@@ -21,5 +27,17 @@ describe('api URL building', () => {
 
   it('uses default when env and storage empty', () => {
     expect(resolveApiBase()).toBe('http://127.0.0.1:17432')
+  })
+})
+
+describe('folder path dedupe helpers', () => {
+  it('normalizes trailing separators', () => {
+    expect(normalizeFolderPath('/Users/cole/Desktop/')).toBe('/Users/cole/Desktop')
+    expect(normalizeFolderPath('/Users/cole/Desktop')).toBe('/Users/cole/Desktop')
+  })
+
+  it('treats equivalent paths as the same space', () => {
+    expect(pathsLikelySame('/Users/cole/Desktop', '/Users/cole/Desktop/')).toBe(true)
+    expect(pathsLikelySame('/Users/cole/Desktop', '/Users/cole/Documents')).toBe(false)
   })
 })

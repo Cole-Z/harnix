@@ -686,39 +686,33 @@ func (d *Daemon) connections() ConnectionsResponse {
 		}
 	}
 
-	subs := make([]ProviderConnection, 0, 3)
+	subs := make([]ProviderConnection, 0, 4)
 	for _, st := range subcli.ProbeAll(context.Background()) {
 		subs = append(subs, subscriptionConnection(st))
 	}
 
-	agents := []ProviderConnection{
-		{ID: "opencode", Name: "OpenCode", Kind: "cli", Auth: "available", Enabled: true, Connected: commandExists("opencode"), Detail: "YAML/agent tool bridge"},
-	}
+	// Agents kept for backward-compatible clients; OpenCode now lives in subscriptions.
+	agents := []ProviderConnection{}
 
 	return ConnectionsResponse{Providers: providers, Subscriptions: subs, MCP: mcp, Agents: agents}
 }
 
-func commandExists(name string) bool {
-	_, err := subcli.LookPath(name)
-	if err == nil {
-		return true
-	}
-	_, err = exec.LookPath(name)
-	return err == nil
-}
-
-func (d *Daemon) saveProvider(req ProviderConnectRequest) error {
+func (d *Daemon) saveProvider(req ProviderConnectRequest) (*ProviderConnectResponse, error) {
 	name := strings.ToLower(strings.TrimSpace(req.Provider))
 	if name == "" {
-		return fmt.Errorf("provider required")
+		return nil, fmt.Errorf("provider required")
 	}
 	action := strings.ToLower(strings.TrimSpace(req.Action))
 	if action == "" {
-		action = "connect"
+		if req.OAuth {
+			action = "oauth_login"
+		} else {
+			action = "connect"
+		}
 	}
 	st, err := auth.Load()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if st.Credentials == nil {
 		st.Credentials = map[string]auth.Credential{}
@@ -726,13 +720,26 @@ func (d *Daemon) saveProvider(req ProviderConnectRequest) error {
 	switch action {
 	case "disconnect", "remove", "delete":
 		delete(st.Credentials, name)
-		return auth.Save(st)
+		if err := auth.Save(st); err != nil {
+			return nil, err
+		}
+		return &ProviderConnectResponse{OK: true}, nil
+	case "oauth_login":
+		argv, cmd, err := oauthLoginArgv(name)
+		if err != nil {
+			return nil, err
+		}
+		return &ProviderConnectResponse{OK: true, LoginArgv: argv, LoginCmd: cmd}, nil
 	case "connect", "update":
 		if req.OAuth {
-			return fmt.Errorf("oauth pkce must be completed via harnix auth login %s", name)
+			argv, cmd, err := oauthLoginArgv(name)
+			if err != nil {
+				return nil, err
+			}
+			return &ProviderConnectResponse{OK: true, LoginArgv: argv, LoginCmd: cmd}, nil
 		}
 		if strings.TrimSpace(req.APIKey) == "" {
-			return fmt.Errorf("api_key required")
+			return nil, fmt.Errorf("api_key required")
 		}
 		st.Credentials[name] = auth.Credential{
 			Provider:  name,
@@ -741,10 +748,38 @@ func (d *Daemon) saveProvider(req ProviderConnectRequest) error {
 			Method:    "api_key",
 			UpdatedAt: time.Now().UTC(),
 		}
-		return auth.Save(st)
+		if err := auth.Save(st); err != nil {
+			return nil, err
+		}
+		return &ProviderConnectResponse{OK: true}, nil
 	default:
-		return fmt.Errorf("action must be connect|disconnect")
+		return nil, fmt.Errorf("action must be connect|disconnect|oauth_login")
 	}
+}
+
+// oauthLoginArgv returns argv to run first-party OAuth via `harnix auth login`
+// in an interactive terminal (Desktop opens it; credentials stay in the auth store).
+func oauthLoginArgv(provider string) (argv []string, loginCmd string, err error) {
+	prov := strings.ToLower(strings.TrimSpace(provider))
+	switch prov {
+	case "openrouter", "google":
+		// supported browser PKCE providers
+	default:
+		return nil, "", fmt.Errorf("oauth login is not available for %s — paste an API key instead", prov)
+	}
+	bin, err := os.Executable()
+	if err != nil || bin == "" {
+		if p, lookErr := exec.LookPath("harnix"); lookErr == nil {
+			bin = p
+		} else {
+			return nil, "", fmt.Errorf("could not locate harnix binary for OAuth login")
+		}
+	}
+	if eval, e := filepath.EvalSymlinks(bin); e == nil {
+		bin = eval
+	}
+	loginCmd = fmt.Sprintf("harnix auth login %s", prov)
+	return []string{bin, "auth", "login", prov}, loginCmd, nil
 }
 
 func (d *Daemon) mutateMCP(req MCPConnectRequest) error {

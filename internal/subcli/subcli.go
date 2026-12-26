@@ -16,9 +16,10 @@ import (
 
 // IDs used as provider names in the daemon / desktop composer.
 const (
-	IDClaude = "claude"
-	IDCodex  = "codex"
-	IDGemini = "gemini"
+	IDClaude   = "claude"
+	IDCodex    = "codex"
+	IDGemini   = "gemini"
+	IDOpenCode = "opencode"
 )
 
 // Status describes a safe, non-destructive probe of a subscription CLI.
@@ -54,14 +55,19 @@ func Specs() []Spec {
 			LoginArgs:  nil, // interactive `claude` handles subscription sign-in
 		},
 		{
-			ID: IDCodex, Name: "OpenAI Codex CLI", Binary: "codex",
+			ID: IDCodex, Name: "Codex / ChatGPT", Binary: "codex",
 			InstallCmd: "npm i -g @openai/codex",
 			LoginArgs:  []string{"login"},
 		},
 		{
-			ID: IDGemini, Name: "Google Gemini CLI", Binary: "gemini",
+			ID: IDGemini, Name: "Gemini CLI", Binary: "gemini",
 			InstallCmd: "npm i -g @google/gemini-cli",
 			LoginArgs:  nil, // interactive `gemini` handles Google OAuth
+		},
+		{
+			ID: IDOpenCode, Name: "OpenCode", Binary: "opencode",
+			InstallCmd: "npm i -g opencode-ai",
+			LoginArgs:  []string{"auth", "login"},
 		},
 	}
 }
@@ -71,8 +77,9 @@ func LookupSpec(id string) (Spec, bool) {
 	n := strings.ToLower(strings.TrimSpace(id))
 	aliases := map[string]string{
 		"claude": "claude", "claude-code": "claude", "anthropic-cli": "claude",
-		"codex": "codex", "openai-codex": "codex",
+		"codex": "codex", "openai-codex": "codex", "chatgpt": "codex",
 		"gemini": "gemini", "gemini-cli": "gemini", "google-cli": "gemini",
+		"opencode": "opencode", "open-code": "opencode",
 	}
 	if mapped, ok := aliases[n]; ok {
 		n = mapped
@@ -157,7 +164,7 @@ func Probe(ctx context.Context, id string) Status {
 		Binary:      spec.Binary,
 		InstallCmd:  spec.InstallCmd,
 		LoginCmd:    loginCommandLine(spec),
-		Recommended: true,
+		Recommended: spec.ID == IDClaude || spec.ID == IDCodex || spec.ID == IDGemini,
 	}
 	path, err := LookPath(spec.Binary)
 	if err != nil {
@@ -313,6 +320,11 @@ func BuildRunArgv(opts RunOpts) (argv []string, err error) {
 		}
 		// Read-only (and trusted): do not pass --yolo / auto-edit. The CLI's
 		// default approval prompts keep mutating actions interactive.
+	case IDOpenCode:
+		argv = []string{path, "run", prompt}
+		if opts.WorkDir != "" {
+			argv = []string{path, "run", "--dir", opts.WorkDir, prompt}
+		}
 	default:
 		return nil, fmt.Errorf("unsupported CLI %q", spec.ID)
 	}

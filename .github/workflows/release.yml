@@ -82,3 +82,5 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_TARGET: ${{ matrix.target }}
+          # Ubuntu 24.04 AppImage builds fail linuxdeploy strip without this.
+          NO_STRIP: "true"

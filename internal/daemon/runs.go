@@ -16,6 +16,7 @@ import (
 	"github.com/Cole-Z/harnix/internal/config"
 	"github.com/Cole-Z/harnix/internal/harness"
 	"github.com/Cole-Z/harnix/internal/provider"
+	"github.com/Cole-Z/harnix/internal/subcli"
 	"github.com/Cole-Z/harnix/internal/tools"
 )
 
@@ -98,6 +99,10 @@ func (d *Daemon) createRun(_ context.Context, req CreateRunRequest) (*RunSummary
 	if sp == nil {
 		return nil, fmt.Errorf("space not found")
 	}
+	trust := spaceTrust(sp)
+	if trust == TrustUntrusted {
+		return nil, fmt.Errorf("workspace is untrusted — trust this folder before running agents")
+	}
 	provName := req.Provider
 	model := req.Model
 	if provName == "" {
@@ -112,10 +117,21 @@ func (d *Daemon) createRun(_ context.Context, req CreateRunRequest) (*RunSummary
 	if model == "" {
 		model = "mock-demo"
 	}
+	if subcli.IsSubscription(provName) {
+		model = firstNonEmpty(model, provName)
+	}
+
+	sessionID := strings.TrimSpace(req.SessionID)
+	if sessionID == "" {
+		sessionID = uuid.NewString()
+	} else if err := harness.SafeRunID(sessionID); err != nil {
+		// Session IDs reuse SafeRunID rules (no path traversal).
+		return nil, fmt.Errorf("invalid session_id: %w", err)
+	}
 
 	// Runs outlive the HTTP request — use Background so closing the response
 	// (or the desktop window) does not cancel active agents.
-	primary, err := d.startOneRun(context.Background(), sp, provName, model, req.Prompt, "", "")
+	primary, err := d.startOneRun(context.Background(), sp, provName, model, req.Prompt, "", "", sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +141,10 @@ func (d *Daemon) createRun(_ context.Context, req CreateRunRequest) (*RunSummary
 		if !ok {
 			return nil, fmt.Errorf("compare_with must be provider/model")
 		}
-		secondary, err := d.startOneRun(context.Background(), sp, cp, cm, req.Prompt, primary.ID, "")
+		if subcli.IsSubscription(cp) {
+			return nil, fmt.Errorf("compare_with does not support subscription CLIs")
+		}
+		secondary, err := d.startOneRun(context.Background(), sp, cp, cm, req.Prompt, primary.ID, "", sessionID)
 		if err != nil {
 			return primary, nil // primary already running
 		}
@@ -152,13 +171,14 @@ func splitProviderModel(s string) (provider, model string, ok bool) {
 	return s[:i], s[i+1:], true
 }
 
-func (d *Daemon) startOneRun(parent context.Context, sp *Space, provName, model, prompt, compareOf, compareWith string) (*RunSummary, error) {
+func (d *Daemon) startOneRun(parent context.Context, sp *Space, provName, model, prompt, compareOf, compareWith, sessionID string) (*RunSummary, error) {
 	id := uuid.NewString()
 	ctx, cancel := context.WithCancel(parent)
 	now := time.Now().UTC()
 	mr := &managedRun{
 		summary: RunSummary{
-			ID: id, SpaceID: sp.ID, SpacePath: sp.Path, Status: StatusWorking,
+			ID: id, SpaceID: sp.ID, SpacePath: sp.Path, SessionID: sessionID,
+			Status: StatusWorking,
 			Provider: provName, Model: model, Prompt: prompt,
 			CompareOf: compareOf, CompareWith: compareWith,
 			CreatedAt: now, UpdatedAt: now,
@@ -172,23 +192,47 @@ func (d *Daemon) startOneRun(parent context.Context, sp *Space, provName, model,
 	_ = persistRunSummary(mr.summary)
 
 	d.hub.publish(id, "run_start", map[string]any{
-		"space_id": sp.ID, "provider": provName, "model": model, "prompt": prompt,
+		"space_id": sp.ID, "session_id": sessionID, "provider": provName, "model": model, "prompt": prompt,
 	})
 
 	d.runsWG.Add(1)
-	go d.executeRun(ctx, mr, sp, provName, model, prompt)
+	go d.executeRun(ctx, mr, sp, provName, model, prompt, sessionID)
 	mr.mu.Lock()
 	sum := mr.summary
 	mr.mu.Unlock()
 	return &sum, nil
 }
 
-func (d *Daemon) executeRun(ctx context.Context, mr *managedRun, sp *Space, provName, model, prompt string) {
-	defer d.runsWG.Done()
+func (d *Daemon) executeRun(ctx context.Context, mr *managedRun, sp *Space, provName, model, prompt, sessionID string) {
 	mr.mu.Lock()
 	runID := mr.summary.ID
 	mr.mu.Unlock()
 	start := time.Now()
+
+	trust := spaceTrust(sp)
+	if trust == TrustUntrusted {
+		d.runsWG.Done()
+		d.setRunStatus(runID, StatusError, func(s *RunSummary) {
+			s.Error = "workspace is untrusted"
+			s.LatencyMs = time.Since(start).Milliseconds()
+		})
+		d.hub.publish(runID, "error", map[string]any{"error": "workspace is untrusted"})
+		return
+	}
+
+	prior := d.findPriorSessionRun(sp.ID, sessionID, runID)
+	continueCLI := prior != nil && subcli.IsSubscription(provName)
+
+	if subcli.IsSubscription(provName) {
+		extra := ""
+		if prior != nil && !continueCLI {
+			extra = d.loadSessionContext(sp, prior)
+		}
+		d.executeSubscriptionCLI(ctx, mr, sp, provName, prompt, continueCLI, extra)
+		return
+	}
+
+	defer d.runsWG.Done()
 
 	cfg := config.Default()
 	driverName, baseURLHint := mapProviderDriver(provName)
@@ -204,7 +248,7 @@ func (d *Daemon) executeRun(ctx context.Context, mr *managedRun, sp *Space, prov
 		d.hub.publish(runID, "error", map[string]any{"error": err.Error()})
 		return
 	}
-	cfg.Tools = config.ToolPolicy{Allow: pol.Allow, Ask: pol.Ask, Deny: pol.Deny}
+	cfg.Tools = policyForTrust(config.ToolPolicy{Allow: pol.Allow, Ask: pol.Ask, Deny: pol.Deny}, trust)
 
 	apiKey, baseURL := resolveProviderCreds(provName)
 	if baseURL == "" {
@@ -248,10 +292,15 @@ func (d *Daemon) executeRun(ctx context.Context, mr *managedRun, sp *Space, prov
 		d.hub.publish(runID, string(ev.Type), payload)
 	}
 
+	var seed []provider.Message
+	if prior != nil {
+		seed = d.loadSessionMessages(sp, prior)
+	}
+
 	h, err := harness.New(harness.Options{
 		WorkDir: sp.Path, HarnixDir: harnixDir, Config: cfg,
 		Provider: prov, Model: model, Tools: reg, Listener: listener,
-		RunID: runID,
+		RunID: runID, SeedMessages: seed,
 	})
 	if err != nil {
 		d.setRunStatus(runID, StatusError, func(s *RunSummary) {
@@ -285,6 +334,90 @@ func (d *Daemon) executeRun(ctx context.Context, mr *managedRun, sp *Space, prov
 	d.hub.publish(runID, "run_end", map[string]any{
 		"status": status, "exit_code": code, "latency_ms": lat,
 	})
+}
+
+func (d *Daemon) findPriorSessionRun(spaceID, sessionID, excludeID string) *RunSummary {
+	if sessionID == "" {
+		return nil
+	}
+	var best *RunSummary
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	for _, r := range d.runs {
+		r.mu.Lock()
+		sum := r.summary
+		r.mu.Unlock()
+		if sum.ID == excludeID || sum.SpaceID != spaceID || sum.SessionID != sessionID {
+			continue
+		}
+		if sum.CompareOf != "" {
+			continue // skip compare secondary legs
+		}
+		if !terminalStatuses[sum.Status] {
+			continue
+		}
+		if best == nil || sum.CreatedAt.After(best.CreatedAt) {
+			cp := sum
+			best = &cp
+		}
+	}
+	return best
+}
+
+func (d *Daemon) loadSessionMessages(sp *Space, prior *RunSummary) []provider.Message {
+	if sp == nil || prior == nil {
+		return nil
+	}
+	store, err := harness.NewStore(filepath.Join(sp.Path, ".harnix"))
+	if err != nil {
+		return nil
+	}
+	st, err := store.LoadState(prior.ID)
+	if err != nil || st == nil {
+		return nil
+	}
+	out := make([]provider.Message, 0, len(st.Messages))
+	for _, m := range st.Messages {
+		if m.Role == provider.RoleSystem || m.Role == provider.RoleUser || m.Role == provider.RoleAssistant {
+			// Drop incomplete tool-call turns for seed safety.
+			if m.Role == provider.RoleAssistant && len(m.ToolCalls) > 0 {
+				if m.Content == "" {
+					continue
+				}
+				m.ToolCalls = nil
+			}
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (d *Daemon) loadSessionContext(sp *Space, prior *RunSummary) string {
+	msgs := d.loadSessionMessages(sp, prior)
+	if len(msgs) == 0 && prior != nil {
+		return "User: " + prior.Prompt
+	}
+	var b strings.Builder
+	for _, m := range msgs {
+		if m.Content == "" {
+			continue
+		}
+		switch m.Role {
+		case provider.RoleUser:
+			b.WriteString("User: ")
+		case provider.RoleAssistant:
+			b.WriteString("Assistant: ")
+		default:
+			continue
+		}
+		b.WriteString(m.Content)
+		b.WriteByte('\n')
+	}
+	s := b.String()
+	if len(s) > 8000 {
+		return s[len(s)-8000:]
+	}
+	return s
 }
 
 func mapProviderDriver(name string) (driver, baseURL string) {
@@ -553,17 +686,24 @@ func (d *Daemon) connections() ConnectionsResponse {
 		}
 	}
 
-	agents := []ProviderConnection{
-		{ID: "claude-code", Name: "Claude Code", Kind: "cli", Auth: "available", Enabled: true, Connected: commandExists("claude")},
-		{ID: "codex", Name: "Codex", Kind: "cli", Auth: "available", Enabled: true, Connected: commandExists("codex")},
-		{ID: "opencode", Name: "OpenCode", Kind: "cli", Auth: "available", Enabled: true, Connected: commandExists("opencode")},
+	subs := make([]ProviderConnection, 0, 3)
+	for _, st := range subcli.ProbeAll(context.Background()) {
+		subs = append(subs, subscriptionConnection(st))
 	}
 
-	return ConnectionsResponse{Providers: providers, MCP: mcp, Agents: agents}
+	agents := []ProviderConnection{
+		{ID: "opencode", Name: "OpenCode", Kind: "cli", Auth: "available", Enabled: true, Connected: commandExists("opencode"), Detail: "YAML/agent tool bridge"},
+	}
+
+	return ConnectionsResponse{Providers: providers, Subscriptions: subs, MCP: mcp, Agents: agents}
 }
 
 func commandExists(name string) bool {
-	_, err := exec.LookPath(name)
+	_, err := subcli.LookPath(name)
+	if err == nil {
+		return true
+	}
+	_, err = exec.LookPath(name)
 	return err == nil
 }
 

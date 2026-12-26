@@ -36,6 +36,7 @@ func (d *Daemon) routes() http.Handler {
 	mux.HandleFunc("/v1/connections", d.withAuth(false, d.handleConnections))
 	mux.HandleFunc("/v1/connections/provider", d.withAuth(true, d.handleProviderConnect))
 	mux.HandleFunc("/v1/connections/mcp", d.withAuth(true, d.handleMCPConnect))
+	mux.HandleFunc("/v1/connections/subscription", d.withAuth(true, d.handleSubscriptionConnect))
 	mux.HandleFunc("/v1/policy", d.withAuthMethod(true, map[string]http.HandlerFunc{
 		http.MethodGet: d.handleGetPolicy,
 		http.MethodPut: d.handlePutPolicy,
@@ -146,10 +147,20 @@ func (d *Daemon) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = filepath.Base(abs)
 	}
+	trust := TrustUntrusted
+	if req.Trust != "" {
+		t, err := validateTrustValue(req.Trust)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		trust = t
+	}
 	sp := Space{
 		ID: uuid.NewString(), Name: name, Path: abs,
 		DefaultProvider: firstNonEmpty(req.DefaultProvider, "mock"),
 		DefaultModel:    firstNonEmpty(req.DefaultModel, "mock-demo"),
+		Trust:           trust,
 	}
 	if err := mutateSpaces(func(st *SpaceStore) error {
 		st.Spaces = append(st.Spaces, sp)
@@ -162,13 +173,23 @@ func (d *Daemon) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleSpaceID(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimPrefix(r.URL.Path, "/v1/spaces/")
-	id = strings.Trim(id, "/")
-	if id == "" {
+	path := strings.TrimPrefix(r.URL.Path, "/v1/spaces/")
+	path = strings.Trim(path, "/")
+	if path == "" {
 		writeErr(w, 404, "not found")
 		return
 	}
-	if r.Method != http.MethodDelete {
+	parts := strings.Split(path, "/")
+	id := parts[0]
+	if len(parts) == 2 && parts[1] == "trust" {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		d.handleSpaceTrust(w, r, id)
+		return
+	}
+	if len(parts) != 1 || r.Method != http.MethodDelete {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -196,6 +217,39 @@ func (d *Daemon) handleSpaceID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (d *Daemon) handleSpaceTrust(w http.ResponseWriter, r *http.Request, id string) {
+	var req SpaceTrustRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid json")
+		return
+	}
+	trust, err := validateTrustValue(req.Trust)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	var updated *Space
+	if err := mutateSpaces(func(st *SpaceStore) error {
+		for i := range st.Spaces {
+			if st.Spaces[i].ID == id {
+				st.Spaces[i].Trust = trust
+				cp := st.Spaces[i]
+				updated = &cp
+				return nil
+			}
+		}
+		return fmt.Errorf("space not found")
+	}); err != nil {
+		if err.Error() == "space not found" {
+			writeErr(w, 404, "space not found")
+			return
+		}
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, updated)
 }
 
 func (d *Daemon) handleListRuns(w http.ResponseWriter, r *http.Request) {
@@ -364,6 +418,28 @@ func (d *Daemon) handleMCPConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (d *Daemon) handleSubscriptionConnect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req SubscriptionCLIRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid json")
+		return
+	}
+	resp, err := d.handleSubscriptionAction(req)
+	if err != nil {
+		if resp != nil {
+			writeJSON(w, 400, map[string]any{"error": err.Error(), "status": resp.Status})
+			return
+		}
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, resp)
 }
 
 func (d *Daemon) handleGetPolicy(w http.ResponseWriter, r *http.Request) {

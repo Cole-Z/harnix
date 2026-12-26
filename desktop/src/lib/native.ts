@@ -23,6 +23,19 @@ export async function pickWorkspaceFolder(): Promise<string | null> {
   return null
 }
 
+/** Opens the official CLI login in an interactive OS terminal — never captures credentials. */
+export async function openLoginTerminal(argv: string[]): Promise<boolean> {
+  if (!argv.length) return false
+  try {
+    const { invoke } = await import('@tauri-apps/api/core')
+    await invoke('open_login_terminal', { argv })
+    return true
+  } catch {
+    /* browser / no tauri — fall through */
+  }
+  return false
+}
+
 export async function notifyOS(title: string, body: string): Promise<void> {
   try {
     const { invoke } = await import('@tauri-apps/api/core')

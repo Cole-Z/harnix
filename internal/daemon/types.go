@@ -22,6 +22,13 @@ type DiscoveryFile struct {
 	Version string `json:"version"`
 }
 
+// Workspace trust levels (enforced server-side in the daemon).
+const (
+	TrustUntrusted = "untrusted"
+	TrustReadOnly  = "read_only"
+	TrustTrusted   = "trusted"
+)
+
 // Space is a workspace folder managed by the desktop app.
 type Space struct {
 	ID              string `json:"id"`
@@ -29,6 +36,8 @@ type Space struct {
 	Path            string `json:"path"`
 	DefaultProvider string `json:"default_provider,omitempty"`
 	DefaultModel    string `json:"default_model,omitempty"`
+	// Trust is untrusted | read_only | trusted. Empty means untrusted.
+	Trust string `json:"trust,omitempty"`
 }
 
 // SpaceStore is persisted as ~/.harnix/spaces.json.
@@ -42,6 +51,7 @@ type RunSummary struct {
 	ID          string    `json:"id"`
 	SpaceID     string    `json:"space_id"`
 	SpacePath   string    `json:"space_path,omitempty"`
+	SessionID   string    `json:"session_id,omitempty"`
 	Status      string    `json:"status"`
 	Provider    string    `json:"provider"`
 	Model       string    `json:"model"`
@@ -84,14 +94,19 @@ type StreamEvent struct {
 
 // ProviderConnection describes a vendor credential / availability card.
 type ProviderConnection struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Kind      string `json:"kind"` // provider | cli | mcp
-	Auth      string `json:"auth"` // none | api_key | oauth | env | available
-	Connected bool   `json:"connected"`
-	BaseURL   string `json:"base_url,omitempty"`
-	Detail    string `json:"detail,omitempty"`
-	Enabled   bool   `json:"enabled"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Kind        string `json:"kind"` // provider | cli | mcp | subscription
+	Auth        string `json:"auth"` // none | api_key | oauth | env | available | subscription
+	Connected   bool   `json:"connected"`
+	BaseURL     string `json:"base_url,omitempty"`
+	Detail      string `json:"detail,omitempty"`
+	Enabled     bool   `json:"enabled"`
+	InstallCmd  string `json:"install_cmd,omitempty"`
+	LoginCmd    string `json:"login_cmd,omitempty"`
+	BinaryPath  string `json:"binary_path,omitempty"`
+	Version     string `json:"version,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
 }
 
 // MCPConnection is a configured MCP server entry.
@@ -106,9 +121,10 @@ type MCPConnection struct {
 
 // ConnectionsResponse is GET /v1/connections.
 type ConnectionsResponse struct {
-	Providers []ProviderConnection `json:"providers"`
-	MCP       []MCPConnection      `json:"mcp"`
-	Agents    []ProviderConnection `json:"agents"`
+	Providers     []ProviderConnection `json:"providers"`
+	Subscriptions []ProviderConnection `json:"subscriptions"`
+	MCP           []MCPConnection      `json:"mcp"`
+	Agents        []ProviderConnection `json:"agents"`
 }
 
 // PolicyView is the visual guardrails payload.
@@ -125,6 +141,8 @@ type CreateRunRequest struct {
 	Model       string `json:"model"`
 	Prompt      string `json:"prompt"`
 	CompareWith string `json:"compare_with,omitempty"` // "provider/model"
+	// SessionID groups multi-turn chat turns. Empty creates a new session.
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // CreateSpaceRequest is POST /v1/spaces.
@@ -133,6 +151,27 @@ type CreateSpaceRequest struct {
 	Path            string `json:"path"`
 	DefaultProvider string `json:"default_provider,omitempty"`
 	DefaultModel    string `json:"default_model,omitempty"`
+	// Trust defaults to untrusted when empty.
+	Trust string `json:"trust,omitempty"`
+}
+
+// SpaceTrustRequest is POST /v1/spaces/:id/trust.
+type SpaceTrustRequest struct {
+	Trust string `json:"trust"` // read_only | trusted | untrusted
+}
+
+// SubscriptionCLIRequest is POST /v1/connections/subscription.
+type SubscriptionCLIRequest struct {
+	// ID is claude | codex | gemini.
+	ID string `json:"id"`
+	// Action is recheck (default) | login_argv.
+	Action string `json:"action,omitempty"`
+}
+
+// SubscriptionCLIResponse is returned for subscription CLI actions.
+type SubscriptionCLIResponse struct {
+	Status   ProviderConnection `json:"status"`
+	LoginArgv []string          `json:"login_argv,omitempty"`
 }
 
 // ProviderConnectRequest is POST /v1/connections/provider.

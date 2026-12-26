@@ -1,9 +1,10 @@
-import { render, waitFor } from '@testing-library/react'
+import { fireEvent, render, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { Studio } from './Studio'
 import type { StreamEvent } from '../lib/api'
 
 const subscribeRunEvents = vi.fn()
+const createRun = vi.fn()
 
 vi.mock('../lib/api', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../lib/api')>()
@@ -12,10 +13,11 @@ vi.mock('../lib/api', async (importOriginal) => {
     api: {
       ...orig.api,
       subscribeRunEvents: (...args: unknown[]) => subscribeRunEvents(...args),
-      createRun: vi.fn(),
+      createRun: (...args: unknown[]) => createRun(...args),
       cancelRun: vi.fn(),
       respondApproval: vi.fn(),
       transcribeVoice: vi.fn(),
+      setSpaceTrust: vi.fn(),
     },
   }
 })
@@ -24,13 +26,18 @@ vi.mock('../lib/native', () => ({
   notifyOS: vi.fn(),
 }))
 
+vi.mock('../lib/onboarding', () => ({
+  markSetupStep: vi.fn(),
+}))
+
 describe('Studio', () => {
   beforeEach(() => {
     subscribeRunEvents.mockReset()
     subscribeRunEvents.mockReturnValue(() => {})
+    createRun.mockReset()
   })
 
-  it('clears events when selectedRunId changes', async () => {
+  it('isolates transcript events per chat session tab', async () => {
     let onEvent: ((ev: StreamEvent) => void) | undefined
     subscribeRunEvents.mockImplementation((_id: string, handler: { onEvent: (ev: StreamEvent) => void }) => {
       onEvent = handler.onEvent
@@ -38,12 +45,13 @@ describe('Studio', () => {
     })
 
     const base = {
-      spaces: [{ id: 's1', name: 'S', path: '/tmp' }],
+      spaces: [{ id: 's1', name: 'S', path: '/tmp', trust: 'trusted' }],
       activeSpaceId: 's1',
       runs: [
         {
           id: 'r1',
           space_id: 's1',
+          session_id: 'sess-a',
           status: 'done',
           provider: 'mock',
           model: 'm',
@@ -52,12 +60,13 @@ describe('Studio', () => {
           tokens_in: 0,
           tokens_out: 0,
           latency_ms: 0,
-          created_at: '',
-          updated_at: '',
+          created_at: '2020-01-01T00:00:00Z',
+          updated_at: '2020-01-01T00:00:01Z',
         },
         {
           id: 'r2',
           space_id: 's1',
+          session_id: 'sess-b',
           status: 'done',
           provider: 'mock',
           model: 'm',
@@ -66,8 +75,8 @@ describe('Studio', () => {
           tokens_in: 0,
           tokens_out: 0,
           latency_ms: 0,
-          created_at: '',
-          updated_at: '',
+          created_at: '2020-01-02T00:00:00Z',
+          updated_at: '2020-01-02T00:00:01Z',
         },
       ],
       onRunCreated: vi.fn(),
@@ -76,7 +85,7 @@ describe('Studio', () => {
 
     const { rerender, queryByText } = render(<Studio {...base} selectedRunId="r1" />)
 
-    onEvent?.({ ts: '1', type: 'model_delta', payload: { delta: 'only-run-1' } })
+    onEvent?.({ ts: '1', type: 'model_delta', payload: { text: 'only-run-1' } })
     await waitFor(() => {
       expect(queryByText(/only-run-1/)).toBeInTheDocument()
     })
@@ -87,5 +96,44 @@ describe('Studio', () => {
     })
 
     expect(subscribeRunEvents).toHaveBeenCalledWith('r2', expect.any(Object))
+  })
+
+  it('sends on Enter and inserts newline on Shift+Enter', async () => {
+    createRun.mockResolvedValue({
+      id: 'r-new',
+      space_id: 's1',
+      session_id: 'sess-new',
+      status: 'working',
+      provider: 'mock',
+      model: 'mock-demo',
+      prompt: 'hello',
+      cost_usd: 0,
+      tokens_in: 0,
+      tokens_out: 0,
+      latency_ms: 0,
+      created_at: '',
+      updated_at: '',
+    })
+
+    const { getByPlaceholderText } = render(
+      <Studio
+        spaces={[{ id: 's1', name: 'S', path: '/tmp', trust: 'trusted' }]}
+        activeSpaceId="s1"
+        runs={[]}
+        selectedRunId={null}
+        onRunCreated={vi.fn()}
+        onRefreshRuns={vi.fn()}
+      />,
+    )
+
+    const ta = getByPlaceholderText(/Message your agent/i) as HTMLTextAreaElement
+    fireEvent.change(ta, { target: { value: 'hello' } })
+    fireEvent.keyDown(ta, { key: 'Enter', shiftKey: true })
+    expect(createRun).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(ta, { key: 'Enter', shiftKey: false })
+    await waitFor(() => {
+      expect(createRun).toHaveBeenCalled()
+    })
   })
 })

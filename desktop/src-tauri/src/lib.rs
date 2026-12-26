@@ -261,6 +261,97 @@ async fn notify(app: tauri::AppHandle, title: String, body: String) -> Result<()
         .map_err(|e| e.to_string())
 }
 
+/// Opens an interactive OS terminal for the vendor CLI login.
+/// Harnix never captures stdout/stderr or credentials from this process.
+#[tauri::command]
+fn open_login_terminal(argv: Vec<String>) -> Result<(), String> {
+    if argv.is_empty() {
+        return Err("empty login argv".into());
+    }
+    let bin = &argv[0];
+    // Only allow absolute paths returned by the daemon LookPath.
+    let p = std::path::Path::new(bin);
+    if !p.is_absolute() {
+        return Err("login binary must be an absolute path".into());
+    }
+    if bin.contains('\n') || bin.contains('\r') || bin.contains('\0') {
+        return Err("invalid binary path".into());
+    }
+    for a in &argv {
+        if a.contains('\0') {
+            return Err("invalid argv".into());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let escaped: Vec<String> = argv
+            .iter()
+            .map(|a| format!("'{}'", a.replace('\'', "'\\''")))
+            .collect();
+        let cmd = escaped.join(" ");
+        let script = format!("tell application \"Terminal\" to do script \"{}\"", cmd.replace('\\', "\\\\").replace('"', "\\\""));
+        let status = Command::new("osascript")
+            .arg("-e")
+            .arg(script)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err("failed to open Terminal.app".into());
+        }
+        return Ok(());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut args = vec!["/C".to_string(), "start".to_string(), "Harnix Login".to_string()];
+        args.extend(argv);
+        Command::new("cmd")
+            .args(&args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let terminals = [
+            ("x-terminal-emulator", vec!["-e"]),
+            ("gnome-terminal", vec!["--"]),
+            ("konsole", vec!["-e"]),
+            ("xfce4-terminal", vec!["-e"]),
+            ("alacritty", vec!["-e"]),
+            ("kitty", vec!["-e"]),
+        ];
+        for (term, prefix) in terminals {
+            let mut cmd = Command::new(term);
+            for p in &prefix {
+                cmd.arg(p);
+            }
+            for a in &argv {
+                cmd.arg(a);
+            }
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+            if cmd.spawn().is_ok() {
+                return Ok(());
+            }
+        }
+        // Last resort: detach without a TTY (user may still complete device flows).
+        Command::new(&argv[0])
+            .args(&argv[1..])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .stdin(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("could not open terminal or spawn login: {e}"))?;
+        Ok(())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -272,6 +363,7 @@ pub fn run() {
             notify,
             daemon_discovery,
             ensure_daemon,
+            open_login_terminal,
         ])
         // No Exit kill — daemon stays persistent with valid daemon.json.
         .run(tauri::generate_context!())

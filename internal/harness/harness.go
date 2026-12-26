@@ -107,6 +107,9 @@ type Options struct {
 	TraceID   string
 	// RunID forces the run identifier when starting a new run (daemon mode).
 	RunID string
+	// SeedMessages continues a multi-turn chat: when set (and ResumeID empty),
+	// the harness starts with these messages plus the new user prompt.
+	SeedMessages []provider.Message
 }
 
 type Harness struct {
@@ -172,14 +175,22 @@ func (h *Harness) Run(ctx context.Context, prompt string) (*State, int) {
 		if trace == "" {
 			trace = strings.ReplaceAll(id, "-", "")
 		}
+		msgs := h.opts.SeedMessages
+		if len(msgs) == 0 {
+			msgs = []provider.Message{
+				{Role: provider.RoleSystem, Content: h.opts.System},
+				{Role: provider.RoleUser, Content: prompt},
+			}
+		} else {
+			msgs = append(append([]provider.Message{}, msgs...), provider.Message{
+				Role: provider.RoleUser, Content: prompt,
+			})
+		}
 		h.state = &State{
 			RunID: id, TraceID: trace, Status: "running",
 			Provider: h.opts.Provider.Name(), Model: h.opts.Model, Prompt: prompt,
 			StartedAt: time.Now().UTC(),
-			Messages: []provider.Message{
-				{Role: provider.RoleSystem, Content: h.opts.System},
-				{Role: provider.RoleUser, Content: prompt},
-			},
+			Messages:  msgs,
 			CostEstimated: true,
 		}
 		if err := h.store.InitRun(h.state); err != nil {

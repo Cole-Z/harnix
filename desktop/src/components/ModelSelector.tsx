@@ -1,4 +1,4 @@
-import { DEFAULT_MODELS, PROVIDERS, type ProviderId } from '../lib/api'
+import { DEFAULT_MODELS, PROVIDER_LABELS, PROVIDERS, type ProviderId } from '../lib/api'
 
 interface ModelSelectorProps {
   provider: ProviderId
@@ -15,12 +15,13 @@ export function ModelSelector({
   onModelChange,
   compact,
 }: ModelSelectorProps) {
+  const isSub = provider === 'claude' || provider === 'codex' || provider === 'gemini'
   return (
     <div
       className={`inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 font-mono text-xs ${compact ? '' : 'text-sm'}`}
     >
       <select
-        className="bg-transparent text-fg-muted outline-none"
+        className="max-w-[11rem] bg-transparent text-fg-muted outline-none"
         value={provider}
         onChange={(e) => {
           const p = e.target.value as ProviderId
@@ -29,19 +30,32 @@ export function ModelSelector({
         }}
         aria-label="Provider"
       >
-        {PROVIDERS.map((p) => (
-          <option key={p} value={p}>
-            {p}
-          </option>
-        ))}
+        <optgroup label="Subscription CLIs">
+          {PROVIDERS.filter((p) => p === 'claude' || p === 'codex' || p === 'gemini').map((p) => (
+            <option key={p} value={p}>
+              {PROVIDER_LABELS[p]}
+            </option>
+          ))}
+        </optgroup>
+        <optgroup label="API / local">
+          {PROVIDERS.filter((p) => p !== 'claude' && p !== 'codex' && p !== 'gemini').map((p) => (
+            <option key={p} value={p}>
+              {PROVIDER_LABELS[p]}
+            </option>
+          ))}
+        </optgroup>
       </select>
-      <span className="text-fg-faint">/</span>
-      <input
-        className="w-28 min-w-0 bg-transparent text-fg outline-none"
-        value={model}
-        onChange={(e) => onModelChange(e.target.value)}
-        aria-label="Model"
-      />
+      {!isSub && (
+        <>
+          <span className="text-fg-faint">/</span>
+          <input
+            className="w-28 min-w-0 bg-transparent text-fg outline-none"
+            value={model}
+            onChange={(e) => onModelChange(e.target.value)}
+            aria-label="Model"
+          />
+        </>
+      )}
     </div>
   )
 }

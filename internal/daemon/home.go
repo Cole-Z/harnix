@@ -159,6 +159,7 @@ func EnsureDefaultSpace() (*Space, error) {
 			Path:            path,
 			DefaultProvider: "mock",
 			DefaultModel:    "mock-demo",
+			Trust:           TrustUntrusted,
 		}
 		st.Spaces = append(st.Spaces, sp)
 		created = &sp

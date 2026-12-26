@@ -157,7 +157,55 @@ func TestSpaceTrustPersistsAcrossList(t *testing.T) {
 	}
 }
 
-func TestEnsureDefaultSpaceSkipsFilesystemRoot(t *testing.T) {
+func TestMigrateSpacesDedupeCollapsesDuplicates(t *testing.T) {
+	home := t.TempDir()
+	daemon.SetHomeOverride(home)
+	t.Cleanup(func() { daemon.SetHomeOverride("") })
+
+	dir := t.TempDir()
+	// Seed duplicate paths as a v0.2.0 user would have on disk.
+	storePath := filepath.Join(home, "spaces.json")
+	raw := map[string]any{
+		"version": 1,
+		"spaces": []map[string]any{
+			{"id": "a", "name": "Desktop", "path": dir, "trust": "untrusted"},
+			{"id": "b", "name": "Desktop", "path": dir + string(filepath.Separator), "trust": "trusted"},
+			{"id": "c", "name": "Desktop", "path": dir, "trust": "read_only"},
+		},
+	}
+	b, err := json.MarshalIndent(raw, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(storePath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := daemon.MigrateSpacesDedupe(); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st struct {
+		Spaces []daemon.Space `json:"spaces"`
+	}
+	if err := json.Unmarshal(data, &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Spaces) != 1 {
+		t.Fatalf("expected 1 space after migration, got %d (%+v)", len(st.Spaces), st.Spaces)
+	}
+	if st.Spaces[0].Trust != daemon.TrustTrusted {
+		t.Fatalf("expected highest trust kept, got %q", st.Spaces[0].Trust)
+	}
+	if st.Spaces[0].ID != "b" {
+		t.Fatalf("expected trusted duplicate id=b kept, got %s", st.Spaces[0].ID)
+	}
+}
+
+func TestEnsureDefaultSpaceUsesHarnixDemoNotCwd(t *testing.T) {
 	home := t.TempDir()
 	daemon.SetHomeOverride(home)
 	t.Cleanup(func() { daemon.SetHomeOverride("") })
@@ -178,11 +226,14 @@ func TestEnsureDefaultSpaceSkipsFilesystemRoot(t *testing.T) {
 	if sp == nil {
 		t.Fatal("expected space")
 	}
-	if sp.Path == "/" || sp.Name == "/" {
-		t.Fatalf("default space must not be filesystem root: %+v", sp)
+	if sp.Path == "/" || sp.Name == "/" || sp.Name == "desktop" {
+		t.Fatalf("default space must not mirror cwd: %+v", sp)
 	}
-	wantPrefix := filepath.Join(home, "harnix-demo")
-	if sp.Path != wantPrefix && !strings.HasPrefix(sp.Path, home+string(filepath.Separator)) {
+	want := filepath.Join(home, "harnix-demo")
+	if sp.Path != want && !strings.HasPrefix(sp.Path, home+string(filepath.Separator)) {
 		t.Fatalf("expected path under %s, got %s", home, sp.Path)
+	}
+	if sp.Name != "harnix-demo" {
+		t.Fatalf("name=%q", sp.Name)
 	}
 }

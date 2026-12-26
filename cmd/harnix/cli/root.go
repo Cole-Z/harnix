@@ -14,8 +14,8 @@ var (
 	noTUI       bool
 	yesFlag     bool
 	trustConfig bool
-	// Version is set by goreleaser ldflags.
-	Version = "0.1.0"
+	// Version is set by goreleaser ldflags. Keep in sync with desktop package version.
+	Version = "0.3.0"
 )
 
 var rootCmd = &cobra.Command{

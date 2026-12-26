@@ -5,6 +5,11 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::State;
 
+/// Minimum daemon semver the Desktop UI requires. Older healthy daemons from
+/// v0.1/v0.2 .dmg installs must be restarted so new routes (trust, Agents OAuth)
+/// and migrations run. Keep in sync with cmd/harnix/cli.Version.
+const MIN_DAEMON_VERSION: &str = "0.3.0";
+
 #[derive(Debug, Deserialize)]
 struct DiscoveryFile {
     pid: i32,
@@ -18,6 +23,8 @@ struct DiscoveryFile {
 pub struct DaemonDiscovery {
     addr: String,
     token: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
 }
 
 pub struct DaemonState {
@@ -69,6 +76,42 @@ fn pid_alive(pid: i32) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(unix)]
+fn stop_daemon_pid(pid: i32) {
+    if pid <= 0 || !pid_alive(pid) {
+        return;
+    }
+    let pid_s = pid.to_string();
+    let _ = Command::new("kill")
+        .args(["-TERM", &pid_s])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pid_alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if pid_alive(pid) {
+        let _ = Command::new("kill")
+            .args(["-KILL", &pid_s])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+#[cfg(windows)]
+fn stop_daemon_pid(pid: i32) {
+    if pid <= 0 {
+        return;
+    }
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 fn normalize_http_base(addr: &str) -> String {
     let a = addr.trim().trim_end_matches('/');
     if a.starts_with("http://") || a.starts_with("https://") {
@@ -116,11 +159,75 @@ fn discovery_addr_loopback(addr: &str) -> bool {
         .unwrap_or(false)
 }
 
+#[derive(Debug, Deserialize)]
+struct HealthBody {
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+fn parse_semver(v: &str) -> Option<(u64, u64, u64)> {
+    let cleaned = v.trim().trim_start_matches('v');
+    let mut parts = cleaned.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().unwrap_or("0").parse().unwrap_or(0);
+    let patch_raw = parts.next().unwrap_or("0");
+    let patch = patch_raw
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .unwrap_or("0")
+        .parse()
+        .unwrap_or(0);
+    Some((major, minor, patch))
+}
+
+fn version_meets_min(have: &str, min: &str) -> bool {
+    let Some(h) = parse_semver(have) else {
+        return false;
+    };
+    let Some(m) = parse_semver(min) else {
+        return false;
+    };
+    h >= m
+}
+
+fn health_probe(addr: &str, token: &str) -> Option<HealthBody> {
+    if !discovery_addr_loopback(addr) {
+        return None;
+    }
+    let url = format!("{}/v1/health", normalize_http_base(addr));
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .ok()?;
+    let res = client
+        .get(&url)
+        .header("Authorization", format!("Bearer {}", token))
+        .header("Host", "127.0.0.1")
+        .send()
+        .ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
+    res.json::<HealthBody>().ok()
+}
+
 fn health_ok(addr: &str, token: &str) -> bool {
+    health_probe(addr, token).is_some_and(|h| h.ok || h.version.is_some())
+}
+
+fn trust_route_ok(addr: &str, token: &str) -> bool {
+    // Old daemons may 404 or method-not-allow without a spaces trust sub-route.
+    // Probe with a nonsense id; anything other than connection failure / 404-on-parent
+    // that indicates the route table lacks /trust is acceptable if we get JSON 404 space.
     if !discovery_addr_loopback(addr) {
         return false;
     }
-    let url = format!("{}/v1/health", normalize_http_base(addr));
+    let url = format!(
+        "{}/v1/spaces/__harnix_probe__/trust",
+        normalize_http_base(addr)
+    );
     let client = match reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(3))
         .build()
@@ -128,17 +235,44 @@ fn health_ok(addr: &str, token: &str) -> bool {
         Ok(c) => c,
         Err(_) => return false,
     };
-    client
-        .get(&url)
+    let res = match client
+        .post(&url)
         .header("Authorization", format!("Bearer {}", token))
+        .header("Content-Type", "application/json")
         .header("Host", "127.0.0.1")
+        .body(r#"{"trust":"trusted"}"#)
         .send()
-        .map(|r| r.status().is_success())
-        .unwrap_or(false)
+    {
+        Ok(r) => r,
+        Err(_) => return false,
+    };
+    // 404 space not found / 400 invalid = route exists. 404 bare / 405 = missing route.
+    let status = res.status().as_u16();
+    if status == 404 {
+        let body = res.text().unwrap_or_default();
+        return body.contains("space not found") || body.contains("\"error\"");
+    }
+    status == 400 || status == 200 || status == 401 || status == 403
+}
+
+fn discover_version(d: &DiscoveryFile) -> String {
+    if let Some(v) = d.version.as_deref().filter(|s| !s.is_empty()) {
+        return v.to_string();
+    }
+    health_probe(&d.addr, &d.token)
+        .and_then(|h| h.version)
+        .unwrap_or_default()
 }
 
 fn verify_discovery(d: &DiscoveryFile) -> bool {
-    discovery_addr_loopback(&d.addr) && pid_alive(d.pid) && health_ok(&d.addr, &d.token)
+    if !discovery_addr_loopback(&d.addr) || !pid_alive(d.pid) || !health_ok(&d.addr, &d.token) {
+        return false;
+    }
+    let ver = discover_version(d);
+    if !version_meets_min(&ver, MIN_DAEMON_VERSION) {
+        return false;
+    }
+    trust_route_ok(&d.addr, &d.token)
 }
 
 fn candidate_sidecar_paths() -> Vec<PathBuf> {
@@ -196,9 +330,25 @@ fn wait_for_healthy(timeout: Duration) -> Result<DiscoveryFile, String> {
 }
 
 fn discovery_from_file(d: DiscoveryFile) -> DaemonDiscovery {
+    let version = d.version.clone().filter(|s| !s.is_empty()).or_else(|| {
+        health_probe(&d.addr, &d.token).and_then(|h| h.version)
+    });
     DaemonDiscovery {
         addr: normalize_http_base(&d.addr),
         token: d.token,
+        version,
+    }
+}
+
+fn retire_stale_daemon(d: &DiscoveryFile) {
+    stop_daemon_pid(d.pid);
+    // Clear stale discovery so wait_for_healthy does not latch onto the old file.
+    if let Ok(raw) = std::fs::read_to_string(discovery_path()) {
+        if let Ok(cur) = serde_json::from_str::<DiscoveryFile>(&raw) {
+            if cur.pid == d.pid {
+                let _ = std::fs::remove_file(discovery_path());
+            }
+        }
     }
 }
 
@@ -206,7 +356,7 @@ fn discovery_from_file(d: DiscoveryFile) -> DaemonDiscovery {
 fn daemon_discovery() -> Result<DaemonDiscovery, String> {
     let d = read_discovery().ok_or_else(|| "no ~/.harnix/daemon.json".to_string())?;
     if !verify_discovery(&d) {
-        return Err("daemon discovery stale or unhealthy".to_string());
+        return Err("daemon discovery stale, outdated, or unhealthy".to_string());
     }
     Ok(discovery_from_file(d))
 }
@@ -216,6 +366,10 @@ async fn ensure_daemon(state: State<'_, DaemonState>) -> Result<DaemonDiscovery,
     if let Some(d) = read_discovery() {
         if verify_discovery(&d) {
             return Ok(discovery_from_file(d));
+        }
+        // Healthy-but-outdated (or half-dead) daemon from an older .dmg — replace it.
+        if pid_alive(d.pid) {
+            retire_stale_daemon(&d);
         }
     }
 
@@ -239,6 +393,20 @@ async fn ensure_daemon(state: State<'_, DaemonState>) -> Result<DaemonDiscovery,
     Ok(discovery_from_file(d))
 }
 
+fn normalize_picked_folder(raw: String) -> String {
+    let s = raw.trim().to_string();
+    if let Some(rest) = s.strip_prefix("file://") {
+        // file:///Users/... or file://localhost/Users/...
+        if rest.starts_with('/') {
+            return rest.to_string();
+        }
+        if let Some(idx) = rest.find('/') {
+            return rest[idx..].to_string();
+        }
+    }
+    s
+}
+
 #[tauri::command]
 async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
@@ -247,7 +415,7 @@ async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
         .file()
         .set_title("Choose workspace folder")
         .blocking_pick_folder();
-    Ok(path.map(|p| p.to_string()))
+    Ok(path.map(|p| normalize_picked_folder(p.to_string())))
 }
 
 #[tauri::command]
@@ -349,6 +517,21 @@ fn open_login_terminal(argv: Vec<String>) -> Result<(), String> {
             .spawn()
             .map_err(|e| format!("could not open terminal or spawn login: {e}"))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::{parse_semver, version_meets_min};
+
+    #[test]
+    fn semver_compare() {
+        assert!(version_meets_min("0.3.0", "0.3.0"));
+        assert!(version_meets_min("0.3.1", "0.3.0"));
+        assert!(version_meets_min("1.0.0", "0.3.0"));
+        assert!(!version_meets_min("0.2.0", "0.3.0"));
+        assert!(!version_meets_min("", "0.3.0"));
+        assert_eq!(parse_semver("v0.3.0-rc.1"), Some((0, 3, 0)));
     }
 }
 

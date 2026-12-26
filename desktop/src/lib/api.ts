@@ -468,13 +468,20 @@ export async function initApi(): Promise<void> {
   if (!isTauriRuntime()) return
   try {
     const { invoke } = await import('@tauri-apps/api/core')
-    const discovery = await invoke<{ addr: string; token: string }>('ensure_daemon')
+    const discovery = await invoke<{ addr: string; token: string; version?: string }>(
+      'ensure_daemon',
+    )
     if (discovery?.addr) {
       setDaemonDiscovery(discovery.addr, discovery.token)
       refreshApiClient()
+      // Fail fast if discovery still points at an incompatible daemon.
+      const health = await apiInstance.health().catch(() => null)
+      if (health?.version) {
+        console.info(`harnix daemon ready version=${health.version}`)
+      }
     }
   } catch (e) {
-    console.warn('ensure_daemon failed', e)
+    console.error('ensure_daemon failed — Trust Folder and Agents will not work until the daemon starts', e)
   }
 }
 

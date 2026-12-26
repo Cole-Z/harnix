@@ -54,7 +54,7 @@ func New(opts Options) (*Daemon, error) {
 	}
 	ver := opts.Version
 	if ver == "" {
-		ver = "0.2.0"
+		ver = "0.3.0"
 	}
 	d := &Daemon{
 		opts:         opts,
@@ -97,6 +97,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 	d.mu.Unlock()
 
 	d.hydrateRunsFromDisk()
+	_ = MigrateSpacesDedupe()
 	_, _ = EnsureDefaultSpace()
 
 	if err := d.writeDiscovery(); err != nil {
@@ -206,6 +207,7 @@ func (d *Daemon) StartTest() (addr string, cleanup func(), err error) {
 	d.addr = ln.Addr().String()
 	d.mu.Unlock()
 	d.hydrateRunsFromDisk()
+	_ = MigrateSpacesDedupe()
 	if err := d.writeDiscovery(); err != nil {
 		_ = ln.Close()
 		return "", nil, err

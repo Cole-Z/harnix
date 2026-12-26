@@ -186,20 +186,17 @@ func sameSpacePath(a, b string) bool {
 }
 
 // EnsureDefaultSpace seeds a demo Space when none exist so first-launch Run works.
-// macOS/Windows GUI launches often have cwd "/" or a drive root — never use those.
+// Always uses ~/.harnix/harnix-demo — never process cwd. GUI apps often start with
+// cwd "/" (shown as a useless Space) or the .app/Contents path / source checkout
+// ("desktop"), which confused v0.2.0 users.
 func EnsureDefaultSpace() (*Space, error) {
 	homeHarnix, err := HomeDir()
 	if err != nil {
 		homeHarnix = filepath.Join(mustHome(), ".harnix")
 	}
 	path := filepath.Join(homeHarnix, "harnix-demo")
-	if wd, err := os.Getwd(); err == nil && wd != "" && !isFilesystemRoot(wd) {
-		path = wd
-	}
 	if err := os.MkdirAll(path, 0o755); err != nil {
-		demo := filepath.Join(homeHarnix, "harnix-demo")
-		_ = os.MkdirAll(demo, 0o755)
-		path = demo
+		return nil, err
 	}
 	if norm, err := normalizeSpacePath(path); err == nil {
 		path = norm
@@ -210,13 +207,9 @@ func EnsureDefaultSpace() (*Space, error) {
 			created = &st.Spaces[0]
 			return nil
 		}
-		name := filepath.Base(path)
-		if name == "" || name == string(filepath.Separator) || isFilesystemRoot(path) {
-			name = "harnix-demo"
-		}
 		sp := Space{
 			ID:              uuid.NewString(),
-			Name:            name,
+			Name:            "harnix-demo",
 			Path:            path,
 			DefaultProvider: "mock",
 			DefaultModel:    "mock-demo",
@@ -288,6 +281,88 @@ func loadSpacesUnlocked() (*SpaceStore, error) {
 		s.Version = 1
 	}
 	return &s, nil
+}
+
+func trustRank(t string) int {
+	switch normalizeTrust(t) {
+	case TrustTrusted:
+		return 2
+	case TrustReadOnly:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// dedupeSpacesInPlace collapses Spaces that share the same normalized folder path.
+// Prefer the highest trust level; on a tie keep the earliest entry. Returns whether
+// the slice changed (callers should persist).
+func dedupeSpacesInPlace(st *SpaceStore) bool {
+	if st == nil || len(st.Spaces) < 2 {
+		return false
+	}
+	type pick struct {
+		idx   int
+		space Space
+	}
+	best := map[string]pick{}
+	order := make([]string, 0, len(st.Spaces))
+	changed := false
+	for i, sp := range st.Spaces {
+		key := sp.Path
+		if n, err := normalizeSpacePath(sp.Path); err == nil {
+			key = n
+			if runtime.GOOS == "windows" {
+				key = strings.ToLower(key)
+			}
+			if sp.Path != n {
+				sp.Path = n
+				changed = true
+			}
+		}
+		sp.Trust = spaceTrust(&sp)
+		prev, ok := best[key]
+		if !ok {
+			best[key] = pick{idx: i, space: sp}
+			order = append(order, key)
+			continue
+		}
+		changed = true
+		if trustRank(sp.Trust) > trustRank(prev.space.Trust) {
+			best[key] = pick{idx: i, space: sp}
+		}
+	}
+	if !changed && len(best) == len(st.Spaces) {
+		return false
+	}
+	out := make([]Space, 0, len(order))
+	for _, k := range order {
+		out = append(out, best[k].space)
+	}
+	if len(out) == len(st.Spaces) && !changed {
+		return false
+	}
+	st.Spaces = out
+	return true
+}
+
+// MigrateSpacesDedupe rewrites spaces.json when duplicate folder paths exist
+// (e.g. users who created the same Desktop Space multiple times on v0.2.0).
+func MigrateSpacesDedupe() error {
+	storeMu.Lock()
+	defer storeMu.Unlock()
+	st, err := loadSpacesUnlocked()
+	if err != nil {
+		return err
+	}
+	if !dedupeSpacesInPlace(st) {
+		return nil
+	}
+	p, err := spacesPath()
+	if err != nil {
+		return err
+	}
+	return writeJSONAtomic(p, st)
 }
 
 func loadSpaces() (*SpaceStore, error) {

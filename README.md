@@ -10,35 +10,69 @@
   <img src="docs/assets/hero-banner.svg" alt="harnix — minimal cross-platform AI agent harness" width="100%"/>
 </p>
 
-**Minimal, cross-platform, vendor-agnostic AI agent harness in pure Go.**
+**Minimal, cross-platform, vendor-agnostic AI agent harness in pure Go — plus a native Desktop Mission Control.**
 
-One static binary. Deterministic budgets. Local metrics. MCP + CLI-agent + A2A bridges. Zero API keys required to demo.
+One static binary. Persistent local daemon. Deterministic budgets. Local metrics. MCP + CLI-agent + A2A bridges. Zero API keys required to demo.
 
 ```bash
+harnix daemon          # Mission Control backend (survives closing the window)
 harnix run --mock "Summarize this repository"
 ```
 
-**For vibe coders** — three commands, zero API keys:
+---
+
+## Desktop App (v2)
+
+<p align="center">
+  <img src="docs/assets/desktop/studio-dark.jpg" alt="Harnix Desktop Studio — dark mode with blocked approval" width="100%"/>
+</p>
+
+**Harnix Desktop** is a standalone Tauri v2 + React app: Spaces, live agent queue, zero-flag composer, voice dictation, compare mode, 1-click tool approvals, Connections, Observability (trace / diff / replay), and Guardrails — all talking to a persistent `harnix daemon` over a hardened loopback REST + SSE API.
+
+| Dark · Studio + approval | Light · Studio |
+|--------------------------|----------------|
+| <img src="docs/assets/desktop/studio-dark.jpg" alt="Studio dark"/> | <img src="docs/assets/desktop/studio-light.jpg" alt="Studio light"/> |
+
+| Connections | Observability |
+|-------------|----------------------|
+| <img src="docs/assets/desktop/connections.jpg" alt="Connections"/> | <img src="docs/assets/desktop/observability.jpg" alt="Observability"/> |
+
+### Run Desktop
+
+Packaged `.dmg` / `.msi` / `.AppImage` builds bundle the `harnix` daemon next to the app binary, so a first launch can start Mission Control with no separate CLI install.
+
+For local development:
 
 ```bash
-harnix run --mock "Summarize this repository"
-harnix replay latest
-harnix stats
+# terminal A — persistent daemon (writes ~/.harnix/daemon.json with addr + token)
+CGO_ENABLED=0 go build -o harnix ./cmd/harnix
+./harnix daemon --addr 127.0.0.1:17432
+# token lives only in ~/.harnix/daemon.json (0o600) — not printed to stderr
+
+# terminal B — UI (browser or Tauri)
+cd desktop
+npm install
+TOKEN=$(python3 -c "import json,os; print(json.load(open(os.path.expanduser('~/.harnix/daemon.json')))['token'])")
+VITE_HARNIX_ADDR=http://127.0.0.1:17432 VITE_HARNIX_TOKEN=$TOKEN npm run dev
+# native shell (auto-discovers daemon via Tauri ensure_daemon): npm run tauri dev
 ```
+
+Agents keep running inside the daemon when you close the window. Blocked (`ask`) tools pause cleanly until you Approve / Allow session / Deny in the UI.
 
 ---
 
 ## Why harnix?
 
-Most agent “frameworks” ship a kitchen sink. Harnix is the opposite: a **small, boss-ready harness** that you can actually read, audit, and embed.
+Most agent “frameworks” ship a kitchen sink. Harnix is the opposite: a **small, boss-ready harness** that you can actually read, audit, and embed — with an optional high-craft desktop for vibe coders who shouldn’t need to memorize `-m` flags.
 
 | You get | You don’t get |
 |---------|----------------|
 | Static `CGO_ENABLED=0` binary | RAG / vector DBs |
+| Native Desktop Mission Control | Cloud SaaS lock-in |
 | OpenAI · Anthropic · Gemini · mock | Workflow DAG DSLs |
-| Tool policy + hard budgets | Web dashboard servers |
+| Tool policy + hard budgets | Surprise dependencies |
 | Local SQLite metrics + optional OTLP | Vendor lock-in |
-| MCP / CLI-agent / A2A peers | Surprise dependencies |
+| MCP / CLI-agent / A2A peers | Hand-edited YAML for every MCP toggle |
 
 ## Architecture
 
@@ -135,6 +169,7 @@ scoop install harnix
 | `harnix stats` | Aggregates; `--export json\|csv\|otlp` |
 | `harnix connect` | Probe MCP / CLI-agent / A2A peers |
 | `harnix serve` | Serve a profile over MCP/ACP/A2A (`--token` / `HARNIX_SERVE_TOKEN`) |
+| `harnix daemon` | Persistent Mission Control API for Desktop (`~/.harnix/daemon.json`) |
 | `harnix doctor` | Health check (keys, auth store, recorder, STT) |
 
 **Run selectors:** `latest` = newest run, `prev` = second-newest.  

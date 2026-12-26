@@ -35,7 +35,8 @@ type Result struct {
 }
 
 // AskFunc is invoked when policy requires confirmation. Return true to allow.
-type AskFunc func(name string, args map[string]any) bool
+// Implementations must respect ctx cancellation (e.g. run cancel while blocked).
+type AskFunc func(ctx context.Context, name string, args map[string]any) bool
 
 // Registry holds the built-in tools and policy.
 type Registry struct {
@@ -145,7 +146,7 @@ func matchGlob(pattern, name string) bool {
 
 // Authorize applies allow/ask/deny policy without executing a kernel tool.
 // ok is false when the call must not proceed; res carries the denial error.
-func (r *Registry) Authorize(call provider.ToolCall) (res Result, ok bool) {
+func (r *Registry) Authorize(ctx context.Context, call provider.ToolCall) (res Result, ok bool) {
 	dec := r.Decide(call.Name)
 	if dec == DecisionDeny {
 		return Result{Error: fmt.Sprintf("tool %q denied by policy", call.Name)}, false
@@ -164,11 +165,14 @@ func (r *Registry) Authorize(call provider.ToolCall) (res Result, ok bool) {
 		if r.AutoYes {
 			allowed = true
 		} else if r.Ask != nil {
-			allowed = r.Ask(call.Name, args)
+			allowed = r.Ask(ctx, call.Name, args)
 		} else {
 			return Result{Error: fmt.Sprintf("tool %q requires confirmation (ask policy); re-run with --yes or attach a TTY", call.Name)}, false
 		}
 		if !allowed {
+			if ctx.Err() != nil {
+				return Result{Error: fmt.Sprintf("tool %q canceled", call.Name)}, false
+			}
 			return Result{Error: fmt.Sprintf("tool %q declined by user", call.Name)}, false
 		}
 	}
@@ -177,7 +181,7 @@ func (r *Registry) Authorize(call provider.ToolCall) (res Result, ok bool) {
 
 // Execute runs a tool call under policy and backpressure.
 func (r *Registry) Execute(ctx context.Context, call provider.ToolCall) Result {
-	if res, ok := r.Authorize(call); !ok {
+	if res, ok := r.Authorize(ctx, call); !ok {
 		return res
 	}
 	var args map[string]any
@@ -215,7 +219,10 @@ func (r *Registry) Execute(ctx context.Context, call provider.ToolCall) Result {
 }
 
 // DefaultTTYAsk prompts on stdin for y/N confirmation.
-func DefaultTTYAsk(name string, args map[string]any) bool {
+func DefaultTTYAsk(ctx context.Context, name string, args map[string]any) bool {
+	if ctx.Err() != nil {
+		return false
+	}
 	fmt.Fprintf(os.Stderr, "\nallow tool %s %v ? [y/N] ", name, args)
 	sc := bufio.NewScanner(os.Stdin)
 	if !sc.Scan() {

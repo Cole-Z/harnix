@@ -14,7 +14,9 @@ var hunkHeaderRE = regexp.MustCompile(`^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+
 
 // Patch applies a unified diff, search/replace, or write/create.
 func (r *Registry) Patch(ctx context.Context, args map[string]any) (Result, error) {
-	_ = ctx
+	if err := ctx.Err(); err != nil {
+		return Result{Error: err.Error()}, err
+	}
 	path := StringArg(args, "path")
 	if path == "" {
 		return Result{Error: "path required"}, fmt.Errorf("path required")

@@ -2,6 +2,8 @@ module github.com/Cole-Z/harnix
 
 go 1.26
 
+toolchain go1.26.12
+
 require (
 	github.com/charmbracelet/bubbletea v1.2.4
 	github.com/charmbracelet/lipgloss v1.0.0

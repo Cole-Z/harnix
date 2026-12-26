@@ -33,6 +33,14 @@ interface SidebarProps {
   onSelectRun: (id: string) => void
   onSelectSpace: (id: string) => void
   onNewSpace: () => void
+  onOpenSetupGuide?: () => void
+}
+
+function trustLabel(trust?: string): string {
+  const t = (trust || 'untrusted').toLowerCase()
+  if (t === 'trusted') return 'Trusted'
+  if (t === 'read_only' || t === 'readonly' || t === 'read-only') return 'Read-Only'
+  return 'Untrusted'
 }
 
 export function Sidebar({
@@ -47,6 +55,7 @@ export function Sidebar({
   onSelectRun,
   onSelectSpace,
   onNewSpace,
+  onOpenSetupGuide,
 }: SidebarProps) {
   const ordered = sortAgentsByStatus(runs)
 
@@ -117,12 +126,13 @@ export function Sidebar({
             <li key={s.id}>
               <button
                 type="button"
-                className={`flex w-full items-center rounded-md px-2 py-1.5 text-left text-xs ${
+                className={`flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left text-xs ${
                   activeSpaceId === s.id ? 'bg-surface-overlay text-fg' : 'text-fg-muted hover:bg-surface-overlay'
                 }`}
                 onClick={() => onSelectSpace(s.id)}
               >
                 <span className="truncate">{s.name}</span>
+                <span className="truncate text-[10px] text-fg-faint">{trustLabel(s.trust)}</span>
               </button>
             </li>
           ))}
@@ -133,6 +143,11 @@ export function Sidebar({
       </section>
 
       <nav className="border-t border-border p-2">
+        {onOpenSetupGuide && (
+          <button type="button" className="nav-link" onClick={onOpenSetupGuide}>
+            Setup Guide
+          </button>
+        )}
         {NAV.map((item) => (
           <button
             key={item.id}

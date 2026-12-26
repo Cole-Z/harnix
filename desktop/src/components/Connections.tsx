@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { api, formatApiError, type ConnectionsResponse, type MCPConnection, type ProviderConnection } from '../lib/api'
+import {
+  api,
+  formatApiError,
+  type ConnectionsResponse,
+  type MCPConnection,
+  type ProviderConnection,
+} from '../lib/api'
+import { openLoginTerminal } from '../lib/native'
 
 function errMessage(e: unknown): string {
   if (e instanceof Error) return formatApiError(e.message, 0, '')
   return String(e)
 }
 
-export function Connections() {
+export function Connections({ highlightSubscription }: { highlightSubscription?: string | null } = {}) {
   const [data, setData] = useState<ConnectionsResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -27,11 +34,38 @@ export function Connections() {
   if (loading && !data) return <PageShell title="Connections">Loading…</PageShell>
   if (error && !data) return <PageShell title="Connections">Could not reach daemon: {error}</PageShell>
 
+  const subscriptions = data?.subscriptions ?? []
+
   return (
     <PageShell title="Connections">
       {error && <p className="mb-4 text-sm text-red-600 dark:text-red-400">{error}</p>}
+
       <section className="space-y-3">
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-fg-faint">Providers</h3>
+        <div>
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-fg-faint">
+            Subscription CLIs (No API Key)
+          </h3>
+          <p className="mt-1 text-xs text-fg-muted">
+            Sign in with the official CLI using your existing subscription. Harnix never reads OAuth
+            tokens or credential files.
+          </p>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {subscriptions.map((a) => (
+            <SubscriptionCard
+              key={a.id}
+              item={a}
+              highlight={highlightSubscription === a.id}
+              onUpdated={reload}
+            />
+          ))}
+        </div>
+      </section>
+
+      <section className="mt-8 space-y-3">
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-fg-faint">
+          API key providers
+        </h3>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {data?.providers.map((p) => (
             <ProviderCard key={p.id} item={p} onUpdated={reload} />
@@ -44,15 +78,136 @@ export function Connections() {
         <McpSection mcp={data?.mcp ?? []} onUpdated={reload} />
       </section>
 
-      <section className="mt-8 space-y-3">
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-fg-faint">CLI agents</h3>
-        <div className="grid gap-3 sm:grid-cols-2">
-          {data?.agents.map((a) => (
-            <ProviderCard key={a.id} item={a} onUpdated={reload} readOnly />
-          ))}
-        </div>
-      </section>
+      {(data?.agents?.length ?? 0) > 0 && (
+        <section className="mt-8 space-y-3">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-fg-faint">
+            Other CLI bridges
+          </h3>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {data?.agents.map((a) => (
+              <ProviderCard key={a.id} item={a} onUpdated={reload} readOnly />
+            ))}
+          </div>
+        </section>
+      )}
     </PageShell>
+  )
+}
+
+function SubscriptionCard({
+  item,
+  highlight,
+  onUpdated,
+}: {
+  item: ProviderConnection
+  highlight?: boolean
+  onUpdated: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+  const [loginHint, setLoginHint] = useState<string | null>(null)
+
+  const recheck = async () => {
+    setBusy(true)
+    setErr(null)
+    try {
+      await api.subscriptionCli({ id: item.id, action: 'recheck' })
+      onUpdated()
+    } catch (e) {
+      setErr(errMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const signIn = async () => {
+    setBusy(true)
+    setErr(null)
+    setLoginHint(null)
+    try {
+      const resp = await api.subscriptionCli({ id: item.id, action: 'login_argv' })
+      const argv = resp.login_argv ?? []
+      if (argv.length) {
+        const opened = await openLoginTerminal(argv)
+        if (!opened) {
+          setLoginHint(
+            `Open a terminal and run: ${resp.status.login_cmd || argv.join(' ')} — then click Recheck.`,
+          )
+        } else {
+          setLoginHint('Terminal opened for vendor sign-in. When finished, click Recheck.')
+        }
+      } else if (!(item.binary_path || item.version) && item.install_cmd) {
+        setErr('CLI not installed')
+      }
+      onUpdated()
+    } catch (e) {
+      setErr(errMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const copyInstall = async () => {
+    if (!item.install_cmd) return
+    try {
+      await navigator.clipboard.writeText(item.install_cmd)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {
+      setErr('Could not copy')
+    }
+  }
+
+  return (
+    <div
+      className={`panel p-4 ${highlight ? 'ring-2 ring-accent/50' : ''}`}
+      id={`subcli-${item.id}`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <p className="font-medium text-fg">{item.name}</p>
+          {item.recommended && (
+            <p className="mt-0.5 text-[10px] font-semibold uppercase tracking-wide text-accent">
+              Recommended · Subscription
+            </p>
+          )}
+        </div>
+        <span
+          className={`rounded-md px-1.5 py-0.5 text-[10px] uppercase tracking-wide ${
+            item.connected ? 'bg-accent-muted text-accent' : 'bg-surface-overlay text-fg-faint'
+          }`}
+        >
+          {item.connected ? 'ready' : item.binary_path || item.version ? 'installed' : 'missing'}
+        </span>
+      </div>
+      {item.detail && <p className="mt-2 text-xs text-fg-muted">{item.detail}</p>}
+      {item.version && (
+        <p className="mt-1 font-mono text-[10px] text-fg-faint">{item.version}</p>
+      )}
+      {err && <p className="mt-2 text-xs text-red-600 dark:text-red-400">{err}</p>}
+      {loginHint && <p className="mt-2 text-xs text-fg-muted">{loginHint}</p>}
+      <div className="mt-3 flex flex-wrap gap-2">
+        {(item.binary_path || item.version) && (
+          <button type="button" className="btn-primary text-xs" disabled={busy} onClick={() => void signIn()}>
+            Sign in with Subscription
+          </button>
+        )}
+        <button type="button" className="btn-ghost text-xs" disabled={busy} onClick={() => void recheck()}>
+          Recheck
+        </button>
+        {item.install_cmd && !(item.binary_path || item.version) && (
+          <button type="button" className="btn-ghost text-xs" onClick={() => void copyInstall()}>
+            {copied ? 'Copied' : 'Copy install command'}
+          </button>
+        )}
+      </div>
+      {item.install_cmd && !(item.binary_path || item.version) && (
+        <pre className="mt-2 overflow-x-auto rounded-md bg-surface-overlay px-2 py-1.5 font-mono text-[11px] text-fg-muted">
+          {item.install_cmd}
+        </pre>
+      )}
+    </div>
   )
 }
 

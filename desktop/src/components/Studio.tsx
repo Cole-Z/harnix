@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   api,
   DEFAULT_MODELS,
@@ -7,9 +7,12 @@ import {
   type RunSummary,
   type Space,
   type StreamEvent,
+  type TrustLevel,
 } from '../lib/api'
+import { markSetupStep } from '../lib/onboarding'
 import { notifyOS } from '../lib/native'
 import { ApprovalBar } from './ApprovalBar'
+import { ChatTabs, deriveSessionTabs } from './ChatTabs'
 import { ModelSelector } from './ModelSelector'
 import { Transcript } from './Transcript'
 
@@ -21,6 +24,16 @@ interface StudioProps {
   onRunCreated: (run: RunSummary) => void
   onRefreshRuns: () => void
   onCreateSpaceRequest?: () => void
+  onSpaceUpdated?: (space: Space) => void
+  onOpenSetupGuide?: () => void
+  focusComposerToken?: number
+}
+
+function trustOf(space: Space | undefined): TrustLevel {
+  const t = (space?.trust || 'untrusted').toLowerCase()
+  if (t === 'trusted') return 'trusted'
+  if (t === 'read_only' || t === 'readonly' || t === 'read-only') return 'read_only'
+  return 'untrusted'
 }
 
 export function Studio({
@@ -31,25 +44,91 @@ export function Studio({
   onRunCreated,
   onRefreshRuns,
   onCreateSpaceRequest,
+  onSpaceUpdated,
+  onOpenSetupGuide,
+  focusComposerToken,
 }: StudioProps) {
-  const [prompt, setPrompt] = useState('')
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [provider, setProvider] = useState<ProviderId>('mock')
   const [model, setModel] = useState(DEFAULT_MODELS.mock)
   const [compareMode, setCompareMode] = useState(false)
   const [compareProvider, setCompareProvider] = useState<ProviderId>('mock')
   const [compareModel, setCompareModel] = useState(DEFAULT_MODELS.mock)
-  const [events, setEvents] = useState<StreamEvent[]>([])
+  const [sessionEvents, setSessionEvents] = useState<Record<string, StreamEvent[]>>({})
   const [compareEvents, setCompareEvents] = useState<StreamEvent[]>([])
   const [approval, setApproval] = useState<Approval | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [canceling, setCanceling] = useState(false)
   const [recording, setRecording] = useState(false)
+  const [closedSessions, setClosedSessions] = useState<Set<string>>(() => new Set())
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+  const [draftSessionId, setDraftSessionId] = useState<string | null>(null)
   const mediaRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const scrollRef = useRef<HTMLElement | null>(null)
 
   const space = spaces.find((s) => s.id === activeSpaceId) ?? spaces[0]
   const noSpaces = spaces.length === 0
-  const primaryRun = runs.find((r) => r.id === selectedRunId)
+  const trust = trustOf(space)
+
+  const allTabs = useMemo(
+    () => deriveSessionTabs(runs, space?.id ?? null).filter((t) => !closedSessions.has(t.id)),
+    [runs, space?.id, closedSessions],
+  )
+
+  const tabs = useMemo(() => {
+    if (draftSessionId && !allTabs.some((t) => t.id === draftSessionId)) {
+      return [
+        { id: draftSessionId, title: 'New chat', status: 'idle', runIds: [] as string[] },
+        ...allTabs,
+      ]
+    }
+    return allTabs
+  }, [allTabs, draftSessionId])
+
+  // Ensure a ready chat tab once a space exists.
+  useEffect(() => {
+    if (!space || noSpaces) return
+    if (activeSessionId && (tabs.some((t) => t.id === activeSessionId) || draftSessionId === activeSessionId)) {
+      return
+    }
+    if (allTabs[0]) {
+      setActiveSessionId(allTabs[0].id)
+      setDraftSessionId(null)
+      return
+    }
+    const id = crypto.randomUUID()
+    setDraftSessionId(id)
+    setActiveSessionId(id)
+  }, [space?.id, noSpaces, allTabs, tabs, activeSessionId, draftSessionId])
+
+  useEffect(() => {
+    if (selectedRunId) {
+      const run = runs.find((r) => r.id === selectedRunId)
+      if (run) {
+        const sid = run.session_id || run.id
+        setActiveSessionId(sid)
+        setDraftSessionId(null)
+      }
+    }
+  }, [selectedRunId, runs])
+
+  useEffect(() => {
+    if (focusComposerToken) {
+      textareaRef.current?.focus()
+    }
+  }, [focusComposerToken])
+
+  const sessionTab = tabs.find((t) => t.id === activeSessionId)
+  const sessionRuns = useMemo(() => {
+    if (!activeSessionId || !space) return []
+    return runs
+      .filter((r) => r.space_id === space.id && !r.compare_of && (r.session_id || r.id) === activeSessionId)
+      .sort((a, b) => a.created_at.localeCompare(b.created_at))
+  }, [runs, space, activeSessionId])
+
+  const primaryRun = sessionRuns[sessionRuns.length - 1] ?? runs.find((r) => r.id === selectedRunId)
   const compareRun = primaryRun?.compare_with
     ? runs.find((r) => r.id === primaryRun.compare_with || r.compare_of === primaryRun.id)
     : runs.find((r) => r.compare_of === primaryRun?.id)
@@ -57,14 +136,28 @@ export function Studio({
   const canCancel =
     primaryRun && (primaryRun.status === 'working' || primaryRun.status === 'blocked')
 
+  const promptKey = activeSessionId ?? 'default'
+  const prompt = drafts[promptKey] ?? ''
+  const setPrompt = (v: string) => setDrafts((d) => ({ ...d, [promptKey]: v }))
+
+  const events = sessionEvents[activeSessionId ?? ''] ?? []
+
+  // Subscribe to the latest run in the active session; append events.
   useEffect(() => {
-    setEvents([])
-    setCompareEvents([])
     setApproval(null)
-    if (!selectedRunId) return
-    const unsub = api.subscribeRunEvents(selectedRunId, {
+    if (!primaryRun?.id || !activeSessionId) return
+    const runId = primaryRun.id
+    const sid = activeSessionId
+    const unsub = api.subscribeRunEvents(runId, {
       onEvent: (ev) => {
-        setEvents((prev) => [...prev, ev])
+        setSessionEvents((prev) => {
+          const list = prev[sid] ?? []
+          const seq = ev.seq ?? (ev.payload?.seq as number | undefined)
+          if (typeof seq === 'number' && list.some((e) => e.seq === seq && e.run_id === runId)) {
+            return prev
+          }
+          return { ...prev, [sid]: [...list, { ...ev, run_id: runId }] }
+        })
         if (ev.type === 'approval_requested' && ev.payload) {
           const args =
             (ev.payload.arguments as Record<string, unknown> | undefined) ??
@@ -72,7 +165,7 @@ export function Studio({
             {}
           setApproval({
             id: String(ev.payload.approval_id ?? ev.payload.id ?? ''),
-            run_id: selectedRunId,
+            run_id: runId,
             tool: String(ev.payload.tool ?? 'tool'),
             args,
             created_at: ev.ts,
@@ -94,16 +187,15 @@ export function Studio({
         ) {
           setApproval(null)
           if (ev.type === 'run_end' || ev.payload?.status === 'done') {
-            void notifyOS('Harnix — Done', 'Agent run finished')
+            void notifyOS('Harnix — Done', 'Agent turn finished')
           }
           onRefreshRuns()
         }
       },
     })
     return unsub
-  }, [selectedRunId, onRefreshRuns])
+  }, [primaryRun?.id, activeSessionId, onRefreshRuns])
 
-  // Never show ApprovalBar for terminal runs (stale SSE history).
   useEffect(() => {
     if (!primaryRun) return
     if (primaryRun.status !== 'blocked') {
@@ -123,6 +215,7 @@ export function Studio({
 
   const submit = useCallback(async () => {
     if (!space || !prompt.trim() || noSpaces) return
+    if (trust === 'untrusted') return
     setSubmitting(true)
     try {
       const compareWith = compareMode ? `${compareProvider}/${compareModel}` : undefined
@@ -132,18 +225,39 @@ export function Studio({
         model,
         prompt: prompt.trim(),
         compare_with: compareWith,
+        session_id: activeSessionId || undefined,
       })
-      setEvents([])
-      setCompareEvents([])
-      setApproval(null)
-      setPrompt('')
+      const sid = run.session_id || run.id
+      const prevKey = activeSessionId ?? 'default'
+      setDraftSessionId(null)
+      setActiveSessionId(sid)
+      setDrafts((d) => {
+        const next = { ...d, [sid]: '' }
+        if (prevKey !== sid) delete next[prevKey]
+        return next
+      })
+      markSetupStep('chat')
       onRunCreated(run)
     } catch (e) {
       console.error(e)
     } finally {
       setSubmitting(false)
     }
-  }, [space, prompt, compareMode, compareProvider, compareModel, provider, model, onRunCreated, noSpaces])
+  }, [
+    space,
+    prompt,
+    compareMode,
+    compareProvider,
+    compareModel,
+    provider,
+    model,
+    onRunCreated,
+    noSpaces,
+    trust,
+    activeSessionId,
+    draftSessionId,
+    setPrompt,
+  ])
 
   const cancelRun = async () => {
     if (!primaryRun?.id || !canCancel) return
@@ -183,7 +297,7 @@ export function Studio({
         const blob = new Blob(chunksRef.current, { type: 'audio/webm' })
         try {
           const { text } = await api.transcribeVoice(blob)
-          if (text) setPrompt((p) => (p ? `${p} ${text}` : text))
+          if (text) setPrompt(prompt ? `${prompt} ${text}` : text)
         } catch (e) {
           console.error(e)
         }
@@ -203,10 +317,72 @@ export function Studio({
     onRefreshRuns()
   }
 
+  const setTrust = async (next: TrustLevel) => {
+    if (!space) return
+    try {
+      const updated = await api.setSpaceTrust(space.id, next)
+      markSetupStep('workspace')
+      onSpaceUpdated?.(updated)
+      onRefreshRuns()
+    } catch (e) {
+      console.error(e)
+    }
+  }
+
+  const newChat = () => {
+    const id = crypto.randomUUID()
+    setDraftSessionId(id)
+    setActiveSessionId(id)
+    setCompareEvents([])
+    setApproval(null)
+    queueMicrotask(() => textareaRef.current?.focus())
+  }
+
+  const closeTab = (id: string) => {
+    setClosedSessions((prev) => new Set(prev).add(id))
+    if (draftSessionId === id) setDraftSessionId(null)
+    if (activeSessionId === id) {
+      const remaining = tabs.filter((t) => t.id !== id)
+      if (remaining[0]) setActiveSessionId(remaining[0].id)
+      else newChat()
+    }
+  }
+
   const split = compareMode && compareRun
+  const blockedByTrust = trust === 'untrusted'
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {space && (
+        <div className="flex items-center gap-2 border-b border-border px-4 py-2 text-xs">
+          <span className="truncate font-medium text-fg">{space.name}</span>
+          <span className="truncate font-mono text-[10px] text-fg-faint" title={space.path}>
+            {space.path}
+          </span>
+          <TrustBadge trust={trust} onChange={(t) => void setTrust(t)} />
+          {onOpenSetupGuide && (
+            <button type="button" className="btn-ghost ml-auto text-[10px]" onClick={onOpenSetupGuide}>
+              Setup Guide
+            </button>
+          )}
+        </div>
+      )}
+
+      {!noSpaces && (
+        <ChatTabs
+          tabs={tabs}
+          activeId={activeSessionId}
+          onSelect={(id) => {
+            setActiveSessionId(id)
+            if (draftSessionId && id !== draftSessionId) {
+              /* keep draft until used */
+            }
+          }}
+          onClose={closeTab}
+          onNew={newChat}
+        />
+      )}
+
       <header
         className={`studio-toolbar flex items-center gap-2 border-b border-border px-4 py-3 ${
           split ? 'flex-nowrap overflow-x-auto' : 'flex-wrap'
@@ -247,7 +423,7 @@ export function Studio({
               disabled={canceling}
               onClick={() => void cancelRun()}
             >
-              Cancel run
+              Stop
             </button>
           )}
           <button
@@ -261,10 +437,10 @@ export function Studio({
           <button
             type="button"
             className="btn-primary shrink-0 text-xs"
-            disabled={submitting || noSpaces || !space}
-            onClick={submit}
+            disabled={submitting || noSpaces || !space || blockedByTrust || !!canCancel}
+            onClick={() => void submit()}
           >
-            Run
+            Send
           </button>
         </div>
       </header>
@@ -278,16 +454,27 @@ export function Studio({
         </div>
       )}
 
+      {space && blockedByTrust && (
+        <TrustDialog path={space.path} onTrust={(t) => void setTrust(t)} />
+      )}
+
       <div className="border-b border-border px-4 py-3">
         <textarea
+          ref={textareaRef}
           className="input-base min-h-[88px] resize-y font-mono text-sm"
-          placeholder="Compose a task for the agent…"
+          placeholder="Message your agent… (Enter to send, Shift+Enter for newline)"
           value={prompt}
+          disabled={blockedByTrust || noSpaces}
           onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void submit()
+            if (e.key !== 'Enter') return
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return
+            if (e.shiftKey) return
+            e.preventDefault()
+            void submit()
           }}
         />
+        <p className="mt-1.5 text-[10px] text-fg-faint">Enter to send · Shift+Enter newline</p>
       </div>
 
       {approval && primaryRun?.status === 'blocked' && (
@@ -295,8 +482,16 @@ export function Studio({
       )}
 
       <div className={`grid min-h-0 flex-1 ${split ? 'grid-cols-2' : 'grid-cols-1'}`}>
-        <section className="min-h-0 overflow-y-auto border-r border-border">
-          <TranscriptHeader label={primaryRun ? `${primaryRun.provider}/${primaryRun.model}` : 'Transcript'} />
+        <section ref={scrollRef} className="min-h-0 overflow-y-auto border-r border-border">
+          <TranscriptHeader
+            label={
+              sessionTab
+                ? `${provider} · ${sessionRuns.length || 1} turn${sessionRuns.length === 1 ? '' : 's'}`
+                : primaryRun
+                  ? `${primaryRun.provider}/${primaryRun.model}`
+                  : 'Transcript'
+            }
+          />
           <Transcript events={events} />
         </section>
         {split && (
@@ -307,6 +502,63 @@ export function Studio({
             <Transcript events={compareEvents} />
           </section>
         )}
+      </div>
+    </div>
+  )
+}
+
+function TrustBadge({
+  trust,
+  onChange,
+}: {
+  trust: TrustLevel
+  onChange: (t: TrustLevel) => void
+}) {
+  const label =
+    trust === 'trusted' ? 'Trusted' : trust === 'read_only' ? 'Read-Only' : 'Untrusted'
+  const color =
+    trust === 'trusted'
+      ? 'bg-accent-muted text-accent'
+      : trust === 'read_only'
+        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+        : 'bg-red-500/10 text-red-700 dark:text-red-300'
+  return (
+    <div className="relative">
+      <select
+        className={`cursor-pointer appearance-none rounded-md border-0 py-0.5 pl-2 pr-6 text-[10px] font-semibold uppercase tracking-wide outline-none ${color}`}
+        value={trust}
+        onChange={(e) => onChange(e.target.value as TrustLevel)}
+        aria-label="Workspace trust"
+        title="Workspace trust"
+      >
+        <option value="trusted">Trusted</option>
+        <option value="read_only">Read-Only</option>
+        <option value="untrusted">Untrusted</option>
+      </select>
+      <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[8px] opacity-60">
+        ▾
+      </span>
+      <span className="sr-only">{label}</span>
+    </div>
+  )
+}
+
+function TrustDialog({ path, onTrust }: { path: string; onTrust: (t: TrustLevel) => void }) {
+  return (
+    <div className="mx-4 mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+      <p className="font-medium text-fg">Trust this folder?</p>
+      <p className="mt-1 font-mono text-xs text-fg-muted break-all">{path}</p>
+      <p className="mt-2 text-xs text-fg-muted">
+        Agents can only run after you trust this workspace. Harnix enforces this in the daemon — not
+        just the UI.
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" className="btn-primary text-xs" onClick={() => onTrust('trusted')}>
+          Trust Folder
+        </button>
+        <button type="button" className="btn-ghost text-xs" onClick={() => onTrust('read_only')}>
+          Read-Only
+        </button>
       </div>
     </div>
   )

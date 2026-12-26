@@ -27,7 +27,7 @@ harnix run --mock "Summarize this repository"
   <img src="docs/assets/desktop/studio-dark.jpg" alt="Harnix Desktop Studio — dark mode with blocked approval" width="100%"/>
 </p>
 
-**Harnix Desktop** is a standalone Tauri v2 + React app: Spaces, live agent queue, zero-flag composer, voice dictation, compare mode, 1-click tool approvals, Connections, Observability (trace / diff / replay), and Guardrails — all talking to a persistent `harnix daemon` over a hardened loopback REST + SSE API.
+**Harnix Desktop** is a standalone Tauri v2 + React app: Spaces with workspace trust, continuous multi-turn chats, subscription CLI backends (Claude Code / Codex / Gemini — no API key), guided setup, voice dictation, compare mode, 1-click tool approvals, Connections, Observability (trace / diff / replay), and Guardrails — all talking to a persistent `harnix daemon` over a hardened loopback REST + SSE API.
 
 | Dark · Studio + approval | Light · Studio |
 |--------------------------|----------------|
@@ -40,6 +40,16 @@ harnix run --mock "Summarize this repository"
 ### Run Desktop
 
 Packaged `.dmg` / `.msi` / `.AppImage` builds bundle the `harnix` daemon next to the app binary, so a first launch can start Mission Control with no separate CLI install.
+
+#### macOS First Launch
+
+Until Apple notarization is added, Gatekeeper / Chrome quarantine may show *“Harnix Desktop is damaged and can’t be opened.”* That usually means the quarantine flag — not a corrupt download. Clear it once:
+
+```bash
+xattr -cr "/Applications/Harnix Desktop.app"
+```
+
+Then open the app again from Applications (or right-click → Open the first time).
 
 For local development:
 

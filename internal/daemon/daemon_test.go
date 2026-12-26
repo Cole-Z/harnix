@@ -61,6 +61,7 @@ func createSpace(t *testing.T, client *http.Client, base, token, dir string) dae
 	t.Helper()
 	req := authReq(t, http.MethodPost, base+"/v1/spaces", token, daemon.CreateSpaceRequest{
 		Name: "demo", Path: dir, DefaultProvider: "mock", DefaultModel: "mock-demo",
+		Trust: daemon.TrustTrusted,
 	})
 	resp, err := client.Do(req)
 	if err != nil {

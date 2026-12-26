@@ -77,6 +77,14 @@ jobs:
           args: ${{ matrix.args }}
           tagName: ${{ github.ref_name }}
           releaseName: "Harnix ${{ github.ref_name }}"
+          releaseBody: |
+            Native Desktop Mission Control for Harnix.
+
+            **macOS First Launch:** Until Apple notarization is added, Gatekeeper / Chrome quarantine may show “Harnix Desktop is damaged.” Clear the quarantine flag once, then reopen:
+
+            ```bash
+            xattr -cr "/Applications/Harnix Desktop.app"
+            ```
           releaseDraft: false
           prerelease: false
         env:

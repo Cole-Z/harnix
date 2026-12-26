@@ -1,17 +1,21 @@
 export const STORAGE_ADDR = 'harnix_daemon_addr'
 export const STORAGE_TOKEN = 'harnix_daemon_token'
 
+export type TrustLevel = 'untrusted' | 'read_only' | 'trusted'
+
 export interface Space {
   id: string
   name: string
   path: string
   default_provider?: string
   default_model?: string
+  trust?: TrustLevel | string
 }
 
 export interface RunSummary {
   id: string
   space_id: string
+  session_id?: string
   status: string
   provider: string
   model: string
@@ -52,6 +56,11 @@ export interface ProviderConnection {
   base_url?: string
   detail?: string
   enabled: boolean
+  install_cmd?: string
+  login_cmd?: string
+  binary_path?: string
+  version?: string
+  recommended?: boolean
 }
 
 export interface MCPConnection {
@@ -65,8 +74,14 @@ export interface MCPConnection {
 
 export interface ConnectionsResponse {
   providers: ProviderConnection[]
+  subscriptions?: ProviderConnection[]
   mcp: MCPConnection[]
   agents: ProviderConnection[]
+}
+
+export interface SubscriptionCLIResponse {
+  status: ProviderConnection
+  login_argv?: string[]
 }
 
 export interface PolicyView {
@@ -81,6 +96,7 @@ export interface CreateRunRequest {
   model: string
   prompt: string
   compare_with?: string
+  session_id?: string
 }
 
 export interface CreateSpaceRequest {
@@ -88,6 +104,7 @@ export interface CreateSpaceRequest {
   path: string
   default_provider?: string
   default_model?: string
+  trust?: TrustLevel | string
 }
 
 export interface ProviderConnectRequest {
@@ -248,6 +265,13 @@ export class HarnixApi {
     return this.request(`/v1/spaces/${encodeURIComponent(id)}`, { method: 'DELETE' })
   }
 
+  setSpaceTrust(id: string, trust: TrustLevel | string): Promise<Space> {
+    return this.request(`/v1/spaces/${encodeURIComponent(id)}/trust`, {
+      method: 'POST',
+      body: JSON.stringify({ trust }),
+    })
+  }
+
   listRuns(): Promise<RunSummary[]> {
     return this.request('/v1/runs')
   }
@@ -280,6 +304,13 @@ export class HarnixApi {
 
   connectMcp(body: MCPConnectRequest): Promise<void> {
     return this.request('/v1/connections/mcp', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  }
+
+  subscriptionCli(body: { id: string; action?: 'recheck' | 'login_argv' | 'status' | 'login' }): Promise<SubscriptionCLIResponse> {
+    return this.request('/v1/connections/subscription', {
       method: 'POST',
       body: JSON.stringify(body),
     })
@@ -442,6 +473,9 @@ export async function initApi(): Promise<void> {
 }
 
 export const PROVIDERS = [
+  'claude',
+  'codex',
+  'gemini',
   'mock',
   'openai',
   'anthropic',
@@ -453,7 +487,12 @@ export const PROVIDERS = [
 
 export type ProviderId = (typeof PROVIDERS)[number]
 
+export const SUBSCRIPTION_PROVIDERS: ProviderId[] = ['claude', 'codex', 'gemini']
+
 export const DEFAULT_MODELS: Record<ProviderId, string> = {
+  claude: 'claude-subscription',
+  codex: 'codex-subscription',
+  gemini: 'gemini-subscription',
   mock: 'mock-demo',
   openai: 'gpt-4o-mini',
   anthropic: 'claude-sonnet-4-20250514',
@@ -461,4 +500,17 @@ export const DEFAULT_MODELS: Record<ProviderId, string> = {
   xai: 'grok-2',
   openrouter: 'anthropic/claude-sonnet-4',
   ollama: 'llama3.2',
+}
+
+export const PROVIDER_LABELS: Record<ProviderId, string> = {
+  claude: 'Claude Code (sub)',
+  codex: 'Codex CLI (sub)',
+  gemini: 'Gemini CLI (sub)',
+  mock: 'mock',
+  openai: 'openai',
+  anthropic: 'anthropic',
+  google: 'google',
+  xai: 'xai',
+  openrouter: 'openrouter',
+  ollama: 'ollama',
 }

@@ -13,6 +13,8 @@ import { markSetupStep } from '../lib/onboarding'
 import { notifyOS } from '../lib/native'
 import { ApprovalBar } from './ApprovalBar'
 import { ChatTabs, deriveSessionTabs } from './ChatTabs'
+import { Composer } from './Composer'
+import { GuidedStep } from './GuidedStep'
 import { ModelSelector } from './ModelSelector'
 import { Transcript } from './Transcript'
 
@@ -21,11 +23,15 @@ interface StudioProps {
   activeSpaceId: string | null
   runs: RunSummary[]
   selectedRunId: string | null
+  hasConnection?: boolean
   onRunCreated: (run: RunSummary) => void
   onRefreshRuns: () => void
   onCreateSpaceRequest?: () => void
   onSpaceUpdated?: (space: Space) => void
   onOpenSetupGuide?: () => void
+  onConnectAgents?: () => void
+  onClearSelectedRun?: () => void
+  onSelectSpace?: (id: string) => void
   focusComposerToken?: number
 }
 
@@ -41,11 +47,15 @@ export function Studio({
   activeSpaceId,
   runs,
   selectedRunId,
+  hasConnection = true,
   onRunCreated,
   onRefreshRuns,
   onCreateSpaceRequest,
   onSpaceUpdated,
   onOpenSetupGuide,
+  onConnectAgents,
+  onClearSelectedRun,
+  onSelectSpace,
   focusComposerToken,
 }: StudioProps) {
   const [drafts, setDrafts] = useState<Record<string, string>>({})
@@ -67,8 +77,15 @@ export function Studio({
   const [trustBusy, setTrustBusy] = useState(false)
   const mediaRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const scrollRef = useRef<HTMLElement | null>(null)
+  const appliedSelectedRunId = useRef<string | null>(null)
+  const refreshRunsRef = useRef(onRefreshRuns)
+  const refreshedTerminalRuns = useRef(new Set<string>())
+  const activeSpaceRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    refreshRunsRef.current = onRefreshRuns
+  }, [onRefreshRuns])
 
   const space = spaces.find((s) => s.id === activeSpaceId) ?? spaces[0]
   const noSpaces = spaces.length === 0
@@ -82,51 +99,63 @@ export function Studio({
   const tabs = useMemo(() => {
     if (draftSessionId && !allTabs.some((t) => t.id === draftSessionId)) {
       return [
-        { id: draftSessionId, title: 'New chat', status: 'idle', runIds: [] as string[] },
+        { id: draftSessionId, title: 'Untitled chat', status: 'idle', runIds: [] as string[] },
         ...allTabs,
       ]
     }
     return allTabs
   }, [allTabs, draftSessionId])
 
-  // Ensure a ready chat tab once a space exists.
+  // Switching Spaces must drop the previous Space's draft/session so transcripts
+  // and composer state cannot leak across workspaces.
+  useEffect(() => {
+    const nextSpaceId = space?.id ?? null
+    if (activeSpaceRef.current === nextSpaceId) return
+    activeSpaceRef.current = nextSpaceId
+    setActiveSessionId(null)
+    setDraftSessionId(null)
+    setApproval(null)
+    setCompareEvents([])
+  }, [space?.id])
+
+  // Keep a usable chat session without fighting New Chat or background polls.
   useEffect(() => {
     if (!space || noSpaces) return
-    if (activeSessionId && (tabs.some((t) => t.id === activeSessionId) || draftSessionId === activeSessionId)) {
-      return
-    }
+    if (draftSessionId && activeSessionId === draftSessionId) return
+    if (activeSessionId && allTabs.some((t) => t.id === activeSessionId)) return
     if (allTabs[0]) {
       setActiveSessionId(allTabs[0].id)
-      setDraftSessionId(null)
+      return
+    }
+    if (draftSessionId) {
+      setActiveSessionId(draftSessionId)
       return
     }
     const id = crypto.randomUUID()
     setDraftSessionId(id)
     setActiveSessionId(id)
-  }, [space?.id, noSpaces, allTabs, tabs, activeSessionId, draftSessionId])
+  }, [space?.id, noSpaces, allTabs, activeSessionId, draftSessionId])
 
+  // Apply sidebar/run selection only when the selected run actually changes.
+  // Re-applying on every runs poll was resetting New Chat and wiping the composer.
   useEffect(() => {
-    if (selectedRunId) {
-      const run = runs.find((r) => r.id === selectedRunId)
-      if (run) {
-        const sid = run.session_id || run.id
-        setActiveSessionId(sid)
-        setDraftSessionId(null)
-      }
+    if (!selectedRunId) {
+      appliedSelectedRunId.current = null
+      return
     }
+    if (appliedSelectedRunId.current === selectedRunId) return
+    const run = runs.find((r) => r.id === selectedRunId)
+    if (!run) return
+    appliedSelectedRunId.current = selectedRunId
+    const sid = run.session_id || run.id
+    setActiveSessionId(sid)
+    setDraftSessionId((cur) => (cur === sid ? cur : null))
   }, [selectedRunId, runs])
-
-  useEffect(() => {
-    if (focusComposerToken) {
-      textareaRef.current?.focus()
-    }
-  }, [focusComposerToken])
 
   useEffect(() => {
     setTrustError(null)
   }, [space?.id])
 
-  const sessionTab = tabs.find((t) => t.id === activeSessionId)
   const sessionRuns = useMemo(() => {
     if (!activeSessionId || !space) return []
     return runs
@@ -134,13 +163,21 @@ export function Studio({
       .sort((a, b) => a.created_at.localeCompare(b.created_at))
   }, [runs, space, activeSessionId])
 
-  const primaryRun = sessionRuns[sessionRuns.length - 1] ?? runs.find((r) => r.id === selectedRunId)
+  const selectedRun = runs.find((r) => r.id === selectedRunId)
+  const primaryRun =
+    sessionRuns[sessionRuns.length - 1] ??
+    (selectedRun &&
+    space &&
+    selectedRun.space_id === space.id &&
+    (selectedRun.session_id || selectedRun.id) === activeSessionId
+      ? selectedRun
+      : undefined)
   const compareRun = primaryRun?.compare_with
     ? runs.find((r) => r.id === primaryRun.compare_with || r.compare_of === primaryRun.id)
     : runs.find((r) => r.compare_of === primaryRun?.id)
 
   const canCancel =
-    primaryRun && (primaryRun.status === 'working' || primaryRun.status === 'blocked')
+    !!primaryRun && (primaryRun.status === 'working' || primaryRun.status === 'blocked')
 
   const promptKey = activeSessionId ?? 'default'
   const prompt = drafts[promptKey] ?? ''
@@ -148,7 +185,6 @@ export function Studio({
 
   const events = sessionEvents[activeSessionId ?? ''] ?? []
 
-  // Subscribe to the latest run in the active session; append events.
   useEffect(() => {
     setApproval(null)
     if (!primaryRun?.id || !activeSessionId) return
@@ -184,23 +220,26 @@ export function Studio({
         if (ev.type === 'approval_resolved') {
           setApproval(null)
         }
-        if (
+        const terminal =
           ev.type === 'run_end' ||
           (ev.type === 'status' &&
             (ev.payload?.status === 'done' ||
               ev.payload?.status === 'canceled' ||
               ev.payload?.status === 'error'))
-        ) {
+        if (terminal) {
           setApproval(null)
           if (ev.type === 'run_end' || ev.payload?.status === 'done') {
             void notifyOS('Harnix — Done', 'Agent turn finished')
           }
-          onRefreshRuns()
+          if (!refreshedTerminalRuns.current.has(runId)) {
+            refreshedTerminalRuns.current.add(runId)
+            refreshRunsRef.current()
+          }
         }
       },
     })
     return unsub
-  }, [primaryRun?.id, activeSessionId, onRefreshRuns])
+  }, [primaryRun?.id, activeSessionId])
 
   useEffect(() => {
     if (!primaryRun) return
@@ -261,8 +300,6 @@ export function Studio({
     noSpaces,
     trust,
     activeSessionId,
-    draftSessionId,
-    setPrompt,
   ])
 
   const cancelRun = async () => {
@@ -327,16 +364,14 @@ export function Studio({
     if (!space) return
     setTrustBusy(true)
     setTrustError(null)
-    // Optimistic UI so the banner clears immediately when the daemon accepts.
     onSpaceUpdated?.({ ...space, trust: next })
     try {
       const updated = await api.setSpaceTrust(space.id, next)
-      const trust = trustOf(updated)
+      const nextTrust = trustOf(updated)
       markSetupStep('workspace')
-      onSpaceUpdated?.({ ...updated, trust })
+      onSpaceUpdated?.({ ...updated, trust: nextTrust })
       onRefreshRuns()
     } catch (e) {
-      // Roll back optimistic trust on failure.
       onSpaceUpdated?.({ ...space, trust: space.trust ?? 'untrusted' })
       const msg = e instanceof Error ? e.message : String(e)
       setTrustError(msg || 'Could not update workspace trust')
@@ -352,7 +387,7 @@ export function Studio({
     setActiveSessionId(id)
     setCompareEvents([])
     setApproval(null)
-    queueMicrotask(() => textareaRef.current?.focus())
+    onClearSelectedRun?.()
   }
 
   const closeTab = (id: string) => {
@@ -367,21 +402,95 @@ export function Studio({
 
   const split = compareMode && compareRun
   const blockedByTrust = trust === 'untrusted'
+  const composerDisabled = blockedByTrust || noSpaces
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      {space && (
-        <div className="flex items-center gap-2 border-b border-border px-4 py-2 text-xs">
-          <span className="truncate font-medium text-fg">{space.name}</span>
-          <span className="truncate font-mono text-[10px] text-fg-faint" title={space.path}>
-            {space.path}
+    <div className="flex h-full min-h-0 flex-col bg-surface">
+      <header className="flex flex-wrap items-center gap-2 border-b border-border bg-surface-raised px-4 py-3">
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-fg">Chat</p>
+          <p className="text-xs text-fg-muted">Pick a Space and agent, then send a message.</p>
+        </div>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {spaces.length > 0 && (
+            <label className="flex items-center gap-2 text-xs text-fg-muted">
+              Space
+              <select
+                className="input-base w-auto min-w-[10rem] py-1.5 text-xs"
+                value={space?.id ?? ''}
+                onChange={(e) => onSelectSpace?.(e.target.value)}
+                aria-label="Active space"
+              >
+                {spaces.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {space && <TrustBadge trust={trust} disabled={trustBusy} onChange={(t) => void setTrust(t)} />}
+          <span className={`status-pill ${hasConnection ? 'status-pill-ready' : ''}`}>
+            {hasConnection ? 'Agent ready' : 'No agent connected'}
           </span>
-          <TrustBadge trust={trust} disabled={trustBusy} onChange={(t) => void setTrust(t)} />
           {onOpenSetupGuide && (
-            <button type="button" className="btn-ghost ml-auto text-[10px]" onClick={onOpenSetupGuide}>
-              Setup Guide
+            <button type="button" className="btn-ghost text-xs" onClick={onOpenSetupGuide}>
+              Setup
             </button>
           )}
+        </div>
+      </header>
+
+      {!hasConnection && (
+        <GuidedStep
+          step={1}
+          title="Connect an agent"
+          body="Sign in with Claude Code, Codex, or Gemini — or add an API key. Then come back here to chat."
+          actionLabel="Connect agent"
+          onAction={() => onConnectAgents?.()}
+        />
+      )}
+
+      {noSpaces && (
+        <GuidedStep
+          step={2}
+          title="Choose a Space"
+          body="A Space is the project folder the agent can read. Create one to continue."
+          actionLabel="Choose folder"
+          onAction={() => onCreateSpaceRequest?.()}
+        />
+      )}
+
+      {space && blockedByTrust && (
+        <GuidedStep
+          step={2}
+          title="Trust this Space"
+          body={`Agents stay blocked until you trust ${space.path}. You can also allow read-only access.`}
+          actionLabel={trustBusy ? 'Updating…' : 'Trust folder'}
+          onAction={() => void setTrust('trusted')}
+          secondary={
+            <>
+              <button
+                type="button"
+                className="mt-2 text-xs text-accent underline-offset-2 hover:underline"
+                disabled={trustBusy}
+                onClick={() => void setTrust('read_only')}
+              >
+                Use read-only instead
+              </button>
+              {trustError && (
+                <p className="mt-2 text-xs text-red-300" role="alert">
+                  {trustError}
+                </p>
+              )}
+            </>
+          }
+        />
+      )}
+
+      {space && !blockedByTrust && trustError && (
+        <div className="mx-4 mt-3 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs text-red-300">
+          {trustError}
         </div>
       )}
 
@@ -391,17 +500,14 @@ export function Studio({
           activeId={activeSessionId}
           onSelect={(id) => {
             setActiveSessionId(id)
-            if (draftSessionId && id !== draftSessionId) {
-              /* keep draft until used */
-            }
           }}
           onClose={closeTab}
           onNew={newChat}
         />
       )}
 
-      <header
-        className={`studio-toolbar flex items-center gap-2 border-b border-border px-4 py-3 ${
+      <div
+        className={`studio-toolbar flex items-center gap-2 border-b border-border px-4 py-2 ${
           split ? 'flex-nowrap overflow-x-auto' : 'flex-wrap'
         }`}
       >
@@ -430,78 +536,8 @@ export function Studio({
           />
         )}
         <button type="button" className="btn-ghost shrink-0 text-xs" onClick={mockDemo}>
-          Mock demo
+          Try mock demo
         </button>
-        <div className="ml-auto flex shrink-0 gap-2">
-          {canCancel && (
-            <button
-              type="button"
-              className="btn-ghost text-xs text-red-600 dark:text-red-400"
-              disabled={canceling}
-              onClick={() => void cancelRun()}
-            >
-              Stop
-            </button>
-          )}
-          <button
-            type="button"
-            className={`btn-ghost shrink-0 text-xs ${recording ? 'border-accent text-accent' : ''}`}
-            onClick={toggleMic}
-            aria-pressed={recording}
-          >
-            {recording ? 'Stop mic' : 'Voice'}
-          </button>
-          <button
-            type="button"
-            className="btn-primary shrink-0 text-xs"
-            disabled={submitting || noSpaces || !space || blockedByTrust || !!canCancel}
-            onClick={() => void submit()}
-          >
-            Send
-          </button>
-        </div>
-      </header>
-
-      {noSpaces && (
-        <div className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-lg border border-dashed border-accent/40 bg-accent-muted px-4 py-3 text-sm">
-          <p className="text-fg-muted">No workspace spaces yet. Create one to run agents.</p>
-          <button type="button" className="btn-primary text-xs" onClick={onCreateSpaceRequest}>
-            + Create Space
-          </button>
-        </div>
-      )}
-
-      {space && blockedByTrust && (
-        <TrustDialog
-          path={space.path}
-          busy={trustBusy}
-          error={trustError}
-          onTrust={(t) => void setTrust(t)}
-        />
-      )}
-      {space && !blockedByTrust && trustError && (
-        <div className="mx-4 mt-3 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs text-red-700 dark:text-red-300">
-          {trustError}
-        </div>
-      )}
-
-      <div className="border-b border-border px-4 py-3">
-        <textarea
-          ref={textareaRef}
-          className="input-base min-h-[88px] resize-y font-mono text-sm"
-          placeholder="Message your agent… (Enter to send, Shift+Enter for newline)"
-          value={prompt}
-          disabled={blockedByTrust || noSpaces}
-          onChange={(e) => setPrompt(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key !== 'Enter') return
-            if (e.nativeEvent.isComposing || e.keyCode === 229) return
-            if (e.shiftKey) return
-            e.preventDefault()
-            void submit()
-          }}
-        />
-        <p className="mt-1.5 text-[10px] text-fg-faint">Enter to send · Shift+Enter newline</p>
       </div>
 
       {approval && primaryRun?.status === 'blocked' && (
@@ -509,20 +545,27 @@ export function Studio({
       )}
 
       <div className={`grid min-h-0 flex-1 ${split ? 'grid-cols-2' : 'grid-cols-1'}`}>
-        <section ref={scrollRef} className="min-h-0 overflow-y-auto border-r border-border">
+        <section ref={scrollRef} className="min-h-0 overflow-y-auto">
           <TranscriptHeader
             label={
-              sessionTab
-                ? `${provider} · ${sessionRuns.length || 1} turn${sessionRuns.length === 1 ? '' : 's'}`
-                : primaryRun
-                  ? `${primaryRun.provider}/${primaryRun.model}`
-                  : 'Transcript'
+              sessionRuns.length > 0
+                ? `${provider} · ${sessionRuns.length} turn${sessionRuns.length === 1 ? '' : 's'}`
+                : 'Ready when you are'
             }
           />
-          <Transcript events={events} />
+          {events.length === 0 ? (
+            <div className="px-6 py-10 text-center">
+              <p className="text-sm font-medium text-fg">Start the conversation</p>
+              <p className="mt-1 text-sm text-fg-muted">
+                Type a message below and press Enter. The transcript will stream here.
+              </p>
+            </div>
+          ) : (
+            <Transcript events={events} />
+          )}
         </section>
         {split && (
-          <section className="min-h-0 overflow-y-auto">
+          <section className="min-h-0 overflow-y-auto border-l border-border">
             <TranscriptHeader
               label={compareRun ? `${compareRun.provider}/${compareRun.model}` : 'Compare'}
             />
@@ -530,6 +573,30 @@ export function Studio({
           </section>
         )}
       </div>
+
+      <Composer
+        sessionKey={promptKey}
+        value={prompt}
+        disabled={composerDisabled}
+        submitting={submitting}
+        canCancel={canCancel}
+        canceling={canceling}
+        recording={recording}
+        focusToken={focusComposerToken}
+        placeholder={
+          noSpaces
+            ? 'Create a Space to start chatting'
+            : blockedByTrust
+              ? 'Trust this Space to start chatting'
+              : !hasConnection
+                ? 'Connect an agent, or try the mock demo…'
+                : 'Message your agent…'
+        }
+        onChange={setPrompt}
+        onSend={() => void submit()}
+        onCancel={() => void cancelRun()}
+        onToggleMic={() => void toggleMic()}
+      />
     </div>
   )
 }
@@ -543,18 +610,18 @@ function TrustBadge({
   onChange: (t: TrustLevel) => void
   disabled?: boolean
 }) {
-  const label =
-    trust === 'trusted' ? 'Trusted' : trust === 'read_only' ? 'Read-Only' : 'Untrusted'
-  const color =
+  const label = trust === 'trusted' ? 'Trusted' : trust === 'read_only' ? 'Read-only' : 'Untrusted'
+  const tone =
     trust === 'trusted'
-      ? 'bg-accent-muted text-accent'
+      ? 'status-pill-ready'
       : trust === 'read_only'
-        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-        : 'bg-red-500/10 text-red-700 dark:text-red-300'
+        ? 'border-amber-400/40 text-amber-200'
+        : 'border-red-400/40 text-red-300'
   return (
-    <div className="relative">
+    <label className={`status-pill ${tone}`}>
+      <span className="sr-only">Workspace trust</span>
       <select
-        className={`cursor-pointer appearance-none rounded-md border-0 py-0.5 pl-2 pr-6 text-[10px] font-semibold uppercase tracking-wide outline-none ${color} disabled:cursor-wait disabled:opacity-70`}
+        className="cursor-pointer appearance-none bg-transparent text-[11px] font-semibold uppercase tracking-wide outline-none disabled:cursor-wait disabled:opacity-70"
         value={trust}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value as TrustLevel)}
@@ -562,66 +629,17 @@ function TrustBadge({
         title="Workspace trust"
       >
         <option value="trusted">Trusted</option>
-        <option value="read_only">Read-Only</option>
+        <option value="read_only">Read-only</option>
         <option value="untrusted">Untrusted</option>
       </select>
-      <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[8px] opacity-60">
-        ▾
-      </span>
       <span className="sr-only">{label}</span>
-    </div>
-  )
-}
-
-function TrustDialog({
-  path,
-  onTrust,
-  busy,
-  error,
-}: {
-  path: string
-  onTrust: (t: TrustLevel) => void
-  busy?: boolean
-  error?: string | null
-}) {
-  return (
-    <div className="mx-4 mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
-      <p className="font-medium text-fg">Trust this folder?</p>
-      <p className="mt-1 font-mono text-xs text-fg-muted break-all">{path}</p>
-      <p className="mt-2 text-xs text-fg-muted">
-        Agents can only run after you trust this workspace. Harnix enforces this in the daemon — not
-        just the UI.
-      </p>
-      {error && (
-        <p className="mt-2 text-xs text-red-700 dark:text-red-300" role="alert">
-          {error}
-        </p>
-      )}
-      <div className="mt-3 flex flex-wrap gap-2">
-        <button
-          type="button"
-          className="btn-primary text-xs"
-          disabled={busy}
-          onClick={() => onTrust('trusted')}
-        >
-          {busy ? 'Updating…' : 'Trust Folder'}
-        </button>
-        <button
-          type="button"
-          className="btn-ghost text-xs"
-          disabled={busy}
-          onClick={() => onTrust('read_only')}
-        >
-          Read-Only
-        </button>
-      </div>
-    </div>
+    </label>
   )
 }
 
 function TranscriptHeader({ label }: { label: string }) {
   return (
-    <div className="sticky top-0 z-10 border-b border-border bg-surface-raised/90 px-4 py-2 backdrop-blur-sm">
+    <div className="sticky top-0 z-10 border-b border-border bg-surface/90 px-4 py-2 backdrop-blur-sm">
       <span className="font-mono text-xs text-fg-muted">{label}</span>
     </div>
   )

@@ -34,10 +34,11 @@ describe('Sidebar', () => {
         onNewSpace={vi.fn()}
       />,
     )
-    expect(screen.getByText('Studio')).toBeInTheDocument()
+    expect(screen.getByText('Chat')).toBeInTheDocument()
     expect(screen.getByText('Agents')).toBeInTheDocument()
     expect(screen.getByText('mock-demo')).toBeInTheDocument()
     expect(screen.getByText(/Working/)).toBeInTheDocument()
     expect(screen.getByText('Default')).toBeInTheDocument()
+    expect(screen.getByText(/Connect an agent/)).toBeInTheDocument()
   })
 })

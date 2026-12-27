@@ -32,6 +32,17 @@ describe('buildTranscriptItems', () => {
     }
   })
 
+  it('keeps tool keys unique when later turns reuse call ids', () => {
+    const items = buildTranscriptItems([
+      { ts: '1', type: 'tool_start', run_id: 'r1', seq: 1, payload: { name: 'search', id: 'call_1' } },
+      { ts: '2', type: 'tool_end', run_id: 'r1', seq: 2, payload: { name: 'search', id: 'call_1' } },
+      { ts: '3', type: 'tool_start', run_id: 'r2', seq: 1, payload: { name: 'search', id: 'call_1' } },
+      { ts: '4', type: 'tool_end', run_id: 'r2', seq: 2, payload: { name: 'search', id: 'call_1' } },
+    ])
+    const keys = items.filter((i) => i.kind === 'tool').map((i) => i.key)
+    expect(new Set(keys).size).toBe(keys.length)
+  })
+
   it('parses arguments when sent as a JSON string', () => {
     const items = buildTranscriptItems([
       {

@@ -159,8 +159,8 @@ describe('Studio', () => {
       />,
     )
 
-    expect(queryByText(/Trust this folder/i)).toBeInTheDocument()
-    fireEvent.click(getByRole('button', { name: /Trust Folder/i }))
+    expect(queryByText(/Trust this Space/i)).toBeInTheDocument()
+    fireEvent.click(getByRole('button', { name: /Trust folder/i }))
     await waitFor(() => {
       expect(setSpaceTrust).toHaveBeenCalledWith('s1', 'trusted')
       expect(onSpaceUpdated).toHaveBeenCalled()
@@ -178,9 +178,179 @@ describe('Studio', () => {
         onSpaceUpdated={onSpaceUpdated}
       />,
     )
-    fireEvent.click(getByRole('button', { name: /Trust Folder/i }))
+    fireEvent.click(getByRole('button', { name: /Trust folder/i }))
     await waitFor(() => {
       expect(queryByText(/daemon offline/i)).toBeInTheDocument()
+    })
+  })
+
+  it('keeps a new-chat draft when runs refresh after a prior send', async () => {
+    const run = {
+      id: 'r1',
+      space_id: 's1',
+      session_id: 'sess-a',
+      status: 'done',
+      provider: 'mock',
+      model: 'm',
+      prompt: 'first',
+      cost_usd: 0,
+      tokens_in: 0,
+      tokens_out: 0,
+      latency_ms: 0,
+      created_at: '2020-01-01T00:00:00Z',
+      updated_at: '2020-01-01T00:00:01Z',
+    }
+    const props = {
+      spaces: [{ id: 's1', name: 'S', path: '/tmp', trust: 'trusted' }],
+      activeSpaceId: 's1',
+      runs: [run],
+      selectedRunId: 'r1',
+      onRunCreated: vi.fn(),
+      onRefreshRuns: vi.fn(),
+    }
+    const { getByPlaceholderText, getByRole, rerender } = render(<Studio {...props} />)
+    fireEvent.click(getByRole('button', { name: /New chat/i }))
+    const ta = getByPlaceholderText(/Message your agent/i) as HTMLTextAreaElement
+    fireEvent.change(ta, { target: { value: 'keep this draft' } })
+    expect(ta.value).toBe('keep this draft')
+
+    const composer = getByPlaceholderText(/Message your agent/i)
+    const mountId = composer.closest('[data-testid="composer"]')?.getAttribute('data-mount-id')
+
+    rerender(<Studio {...props} runs={[{ ...run }]} spaces={[{ ...props.spaces[0] }]} />)
+    await waitFor(() => {
+      expect((getByPlaceholderText(/Message your agent/i) as HTMLTextAreaElement).value).toBe(
+        'keep this draft',
+      )
+    })
+    expect(
+      getByPlaceholderText(/Message your agent/i)
+        .closest('[data-testid="composer"]')
+        ?.getAttribute('data-mount-id'),
+    ).toBe(mountId)
+  })
+
+  it('fills the composer when Try mock demo is clicked', async () => {
+    const { getByPlaceholderText, getByRole } = render(
+      <Studio
+        spaces={[{ id: 's1', name: 'S', path: '/tmp', trust: 'trusted' }]}
+        activeSpaceId="s1"
+        runs={[]}
+        selectedRunId={null}
+        onRunCreated={vi.fn()}
+        onRefreshRuns={vi.fn()}
+      />,
+    )
+    fireEvent.click(getByRole('button', { name: /Try mock demo/i }))
+    await waitFor(() => {
+      expect((getByPlaceholderText(/Message your agent/i) as HTMLTextAreaElement).value).toBe(
+        'Summarize what Harnix Mission Control does in two sentences.',
+      )
+    })
+  })
+
+  it('does not leak another Space transcript into a new empty chat', async () => {
+    let onEvent: ((ev: StreamEvent) => void) | undefined
+    subscribeRunEvents.mockImplementation((_id: string, handler: { onEvent: (ev: StreamEvent) => void }) => {
+      onEvent = handler.onEvent
+      return () => {}
+    })
+    const run = {
+      id: 'r1',
+      space_id: 's1',
+      session_id: 'sess-a',
+      status: 'done',
+      provider: 'mock',
+      model: 'm',
+      prompt: 'first',
+      cost_usd: 0,
+      tokens_in: 0,
+      tokens_out: 0,
+      latency_ms: 0,
+      created_at: '2020-01-01T00:00:00Z',
+      updated_at: '2020-01-01T00:00:01Z',
+    }
+    const { queryByText, rerender } = render(
+      <Studio
+        spaces={[
+          { id: 's1', name: 'One', path: '/tmp/one', trust: 'trusted' },
+          { id: 's2', name: 'Two', path: '/tmp/two', trust: 'untrusted' },
+        ]}
+        activeSpaceId="s1"
+        runs={[run]}
+        selectedRunId="r1"
+        onRunCreated={vi.fn()}
+        onRefreshRuns={vi.fn()}
+      />,
+    )
+    onEvent?.({ ts: '1', type: 'model_delta', payload: { text: 'space-one-only' } })
+    await waitFor(() => {
+      expect(queryByText(/space-one-only/)).toBeInTheDocument()
+    })
+
+    rerender(
+      <Studio
+        spaces={[
+          { id: 's1', name: 'One', path: '/tmp/one', trust: 'trusted' },
+          { id: 's2', name: 'Two', path: '/tmp/two', trust: 'untrusted' },
+        ]}
+        activeSpaceId="s2"
+        runs={[run]}
+        selectedRunId="r1"
+        onRunCreated={vi.fn()}
+        onRefreshRuns={vi.fn()}
+      />,
+    )
+    await waitFor(() => {
+      expect(queryByText(/space-one-only/)).not.toBeInTheDocument()
+      expect(queryByText(/Ready when you are/i)).toBeInTheDocument()
+    })
+  })
+
+  it('keeps same-chat typing across polling refreshes and stream events', async () => {
+    let onEvent: ((ev: StreamEvent) => void) | undefined
+    subscribeRunEvents.mockImplementation((_id: string, handler: { onEvent: (ev: StreamEvent) => void }) => {
+      onEvent = handler.onEvent
+      return () => {}
+    })
+    const run = {
+      id: 'r1',
+      space_id: 's1',
+      session_id: 'sess-a',
+      status: 'working',
+      provider: 'mock',
+      model: 'm',
+      prompt: 'first',
+      cost_usd: 0,
+      tokens_in: 0,
+      tokens_out: 0,
+      latency_ms: 0,
+      created_at: '2020-01-01T00:00:00Z',
+      updated_at: '2020-01-01T00:00:01Z',
+    }
+    const props = {
+      spaces: [{ id: 's1', name: 'S', path: '/tmp', trust: 'trusted' }],
+      activeSpaceId: 's1',
+      runs: [run],
+      selectedRunId: 'r1',
+      onRunCreated: vi.fn(),
+      onRefreshRuns: vi.fn(),
+    }
+    const { getByPlaceholderText, rerender } = render(<Studio {...props} />)
+    const ta = getByPlaceholderText(/Message your agent/i) as HTMLTextAreaElement
+    fireEvent.change(ta, { target: { value: 'still typing' } })
+    onEvent?.({ ts: '1', type: 'model_delta', seq: 1, payload: { text: 'hello' } })
+    rerender(
+      <Studio
+        {...props}
+        runs={[{ ...run, updated_at: '2020-01-01T00:00:09Z' }]}
+        spaces={[{ ...props.spaces[0] }]}
+      />,
+    )
+    await waitFor(() => {
+      expect((getByPlaceholderText(/Message your agent/i) as HTMLTextAreaElement).value).toBe(
+        'still typing',
+      )
     })
   })
 })

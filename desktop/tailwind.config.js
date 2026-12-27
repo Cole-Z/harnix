@@ -6,13 +6,13 @@ export default {
     extend: {
       fontFamily: {
         sans: ['"IBM Plex Sans"', 'system-ui', 'sans-serif'],
-        mono: ['"IBM Plex Mono"', 'ui-monospace', 'monospace'],
+        mono: ['"JetBrains Mono"', 'ui-monospace', 'monospace'],
       },
       colors: {
         accent: {
-          DEFAULT: '#0D9488',
-          hover: '#0F766E',
-          muted: 'rgba(13, 148, 136, 0.15)',
+          DEFAULT: 'var(--accent)',
+          hover: 'var(--btn-primary-hover)',
+          muted: 'rgba(34, 197, 94, 0.16)',
         },
         surface: {
           DEFAULT: 'var(--surface)',
@@ -30,8 +30,12 @@ export default {
         },
       },
       borderRadius: {
-        DEFAULT: '6px',
-        lg: '8px',
+        DEFAULT: '8px',
+        lg: '10px',
+        xl: '14px',
+      },
+      transitionDuration: {
+        200: '200ms',
       },
     },
   },

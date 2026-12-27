@@ -7,6 +7,7 @@ import { SetupGuide } from './components/SetupGuide'
 import { Sidebar, type NavView } from './components/Sidebar'
 import { Studio } from './components/Studio'
 import { api, pathsLikelySame, type ProviderId, type RunSummary, type Space } from './lib/api'
+import { sameSnapshot } from './lib/equal'
 import {
   getCompletedSteps,
   isSetupComplete,
@@ -20,6 +21,15 @@ import { getStoredTheme, setStoredTheme, applyTheme, type ThemeMode } from './li
 function spaceTrusted(s: Space): boolean {
   const t = (s.trust || 'untrusted').toLowerCase()
   return t === 'trusted' || t === 'read_only' || t === 'readonly' || t === 'read-only'
+}
+
+function connectionReady(c: {
+  subscriptions?: { connected?: boolean }[]
+  providers: { id: string; connected: boolean }[]
+}): boolean {
+  const subReady = (c.subscriptions ?? []).some((x) => x.connected)
+  const apiReady = c.providers.some((p) => p.id !== 'mock' && p.id !== 'ollama' && p.connected)
+  return subReady || apiReady
 }
 
 export default function App() {
@@ -40,6 +50,11 @@ export default function App() {
   const [hasRealConnection, setHasRealConnection] = useState(false)
   const [focusComposerToken, setFocusComposerToken] = useState(0)
   const refreshSeq = useRef(0)
+  const activeSpaceIdRef = useRef(activeSpaceId)
+
+  useEffect(() => {
+    activeSpaceIdRef.current = activeSpaceId
+  }, [activeSpaceId])
 
   const refresh = useCallback(async () => {
     const seq = ++refreshSeq.current
@@ -50,37 +65,27 @@ export default function App() {
         api.getConnections().catch(() => null),
       ])
       if (seq !== refreshSeq.current) return
-      setRuns(r)
-      setSpaces(s)
-      if (!activeSpaceId && s[0]) setActiveSpaceId(s[0].id)
+      setRuns((prev) => (sameSnapshot(prev, r) ? prev : r))
+      setSpaces((prev) => (sameSnapshot(prev, s) ? prev : s))
+      if (!activeSpaceIdRef.current && s[0]) setActiveSpaceId(s[0].id)
       if (c) {
-        const subReady = (c.subscriptions ?? []).some((x) => x.connected || x.binary_path)
-        const apiReady = c.providers.some(
-          (p) => p.id !== 'mock' && p.id !== 'ollama' && p.connected,
-        )
-        const ollama = c.providers.some((p) => p.id === 'ollama' && p.connected)
-        const ready = subReady || apiReady || ollama
-        setHasRealConnection(ready)
+        const ready = connectionReady(c)
+        setHasRealConnection((prev) => (prev === ready ? prev : ready))
         if (ready) markSetupStep('connect')
         if (s.some(spaceTrusted)) markSetupStep('workspace')
-        setSetupSteps(getCompletedSteps())
+        const steps = getCompletedSteps()
+        setSetupSteps((prev) => (sameSnapshot(prev, steps) ? prev : steps))
       }
     } catch {
       /* daemon offline — UI still usable */
     }
-  }, [activeSpaceId])
+  }, [])
 
   useEffect(() => {
     void refresh()
     const t = window.setInterval(() => void refresh(), 4000)
     return () => window.clearInterval(t)
   }, [refresh])
-
-  useEffect(() => {
-    if (!showSetup && !isSetupSkipped() && !isSetupComplete()) {
-      // keep closed if user dismissed this session after completing chat step
-    }
-  }, [showSetup])
 
   const cycleTheme = () => {
     const next: ThemeMode = theme === 'system' ? 'light' : theme === 'light' ? 'dark' : 'system'
@@ -154,8 +159,10 @@ export default function App() {
     setView('studio')
   }
 
+  const trustedSpace = spaces.some(spaceTrusted)
+
   return (
-    <div className="flex h-full">
+    <div className="flex h-full bg-surface text-fg">
       <Sidebar
         runs={runs}
         spaces={spaces}
@@ -163,6 +170,8 @@ export default function App() {
         selectedRunId={selectedRunId}
         view={view}
         theme={theme}
+        hasConnection={hasRealConnection}
+        hasTrustedSpace={trustedSpace}
         onThemeCycle={cycleTheme}
         onViewChange={(v) => {
           setShowSetup(false)
@@ -182,7 +191,7 @@ export default function App() {
           <SetupGuide
             completed={setupSteps}
             hasConnection={hasRealConnection}
-            hasTrustedSpace={spaces.some(spaceTrusted)}
+            hasTrustedSpace={trustedSpace}
             onConnectSubscription={(id: ProviderId) => {
               setHighlightSub(id)
               setView('agents')
@@ -207,14 +216,15 @@ export default function App() {
           />
         ) : (
           <>
-            {view === 'studio' && (
+            <div className={view === 'studio' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
               <Studio
                 spaces={spaces}
                 activeSpaceId={activeSpaceId}
                 runs={runs}
                 selectedRunId={selectedRunId}
+                hasConnection={hasRealConnection}
                 onRunCreated={(run) => {
-                  setRuns((prev) => [run, ...prev])
+                  setRuns((prev) => [run, ...prev.filter((r) => r.id !== run.id)])
                   setSelectedRunId(run.id)
                 }}
                 onRefreshRuns={refresh}
@@ -227,9 +237,15 @@ export default function App() {
                   }
                 }}
                 onOpenSetupGuide={openSetup}
+                onConnectAgents={() => {
+                  setView('agents')
+                  setShowSetup(false)
+                }}
+                onClearSelectedRun={() => setSelectedRunId(null)}
+                onSelectSpace={setActiveSpaceId}
                 focusComposerToken={focusComposerToken}
               />
-            )}
+            </div>
             {view === 'agents' && <Agents highlightSubscription={highlightSub} />}
             {view === 'observability' && (
               <Observability runs={runs} selectedRunId={selectedRunId} />

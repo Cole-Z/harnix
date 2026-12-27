@@ -5,7 +5,7 @@ export type ThemeMode = 'light' | 'dark' | 'system'
 export function getStoredTheme(): ThemeMode {
   const v = localStorage.getItem(THEME_KEY)
   if (v === 'light' || v === 'dark' || v === 'system') return v
-  return 'system'
+  return 'dark'
 }
 
 export function setStoredTheme(mode: ThemeMode): void {

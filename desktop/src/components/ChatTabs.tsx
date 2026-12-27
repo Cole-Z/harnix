@@ -1,4 +1,5 @@
 import type { RunSummary } from '../lib/api'
+import { IconClose, IconPlus } from './icons'
 import { StatusDot } from './StatusDot'
 
 export interface ChatSessionTab {
@@ -54,14 +55,14 @@ export function deriveSessionTabs(runs: RunSummary[], spaceId: string | null): C
 
 export function ChatTabs({ tabs, activeId, onSelect, onClose, onNew }: ChatTabsProps) {
   return (
-    <div className="flex items-center gap-1 overflow-x-auto border-b border-border bg-surface-raised px-2 py-1.5">
+    <div className="flex items-center gap-1 overflow-x-auto border-b border-border bg-surface-raised px-3 py-2">
       {tabs.map((tab) => {
         const active = tab.id === activeId
         return (
           <div
             key={tab.id}
-            className={`group flex max-w-[200px] shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs ${
-              active ? 'bg-accent-muted ring-1 ring-accent/30' : 'hover:bg-surface-overlay'
+            className={`group flex max-w-[220px] shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition-colors duration-200 ${
+              active ? 'bg-accent-muted ring-1 ring-accent/40' : 'hover:bg-surface-overlay'
             }`}
           >
             <button
@@ -74,20 +75,21 @@ export function ChatTabs({ tabs, activeId, onSelect, onClose, onNew }: ChatTabsP
             </button>
             <button
               type="button"
-              className="rounded px-1 text-fg-faint opacity-0 hover:bg-surface-overlay hover:text-fg group-hover:opacity-100"
-              aria-label="Close chat"
+              className="rounded p-0.5 text-fg-muted opacity-70 hover:bg-surface-overlay hover:text-fg group-hover:opacity-100"
+              aria-label={`Close ${tab.title}`}
               onClick={(e) => {
                 e.stopPropagation()
                 onClose(tab.id)
               }}
             >
-              ×
+              <IconClose width={12} height={12} />
             </button>
           </div>
         )
       })}
-      <button type="button" className="btn-ghost shrink-0 text-xs" onClick={onNew}>
-        + New Chat
+      <button type="button" className="btn-ghost shrink-0 px-2 py-1 text-xs" onClick={onNew}>
+        <IconPlus width={14} height={14} />
+        New chat
       </button>
     </div>
   )

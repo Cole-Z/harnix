@@ -532,7 +532,10 @@ function McpSection({ mcp, onUpdated }: { mcp: MCPConnection[]; onUpdated: () =>
 function PageShell({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="h-full overflow-y-auto p-6">
-      <h2 className="mb-6 text-lg font-semibold tracking-tight">{title}</h2>
+      <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
+      <p className="mb-6 mt-1 text-sm text-fg-muted">
+        Connect a subscription CLI or API key, then return to Chat.
+      </p>
       {children}
     </div>
   )

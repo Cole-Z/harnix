@@ -370,6 +370,7 @@ export class HarnixApi {
     let closed = false
     let attempt = 0
     let abort: AbortController | null = null
+    let terminal = false
     const seenSeq = new Set<number>()
 
     const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
@@ -393,6 +394,13 @@ export class HarnixApi {
           seenSeq.add(seq)
         }
         handler.onEvent(ev)
+        const status = ev.payload?.status
+        if (
+          ev.type === 'run_end' ||
+          (ev.type === 'status' && (status === 'done' || status === 'canceled' || status === 'error'))
+        ) {
+          terminal = true
+        }
       } catch {
         /* malformed chunk */
       }
@@ -418,13 +426,16 @@ export class HarnixApi {
             buffer = parts.pop() ?? ''
             for (const block of parts) parseBlock(block)
           }
-          if (!closed) {
+          if (!closed && !terminal) {
             attempt += 1
             handler.onReconnecting?.(attempt)
             await sleep(Math.min(1000 * 2 ** (attempt - 1), 15000))
+          } else if (terminal) {
+            break
           }
         } catch (e) {
           if (closed) break
+          if (terminal) break
           if (handler.onError) {
             handler.onError(e instanceof Error ? e : new Error(String(e)))
           }

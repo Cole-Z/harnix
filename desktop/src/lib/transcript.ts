@@ -108,7 +108,7 @@ export function buildTranscriptItems(events: StreamEvent[]): TranscriptItem[] {
       const idx = items.length
       items.push({
         kind: 'tool',
-        key: `t-${id}`,
+        key: `t-${ev.run_id ?? 'run'}-${ev.seq ?? items.length}-${id}`,
         name,
         args: toolArgs(ev.payload),
         status: deniedTools.has(name) ? 'denied' : 'running',

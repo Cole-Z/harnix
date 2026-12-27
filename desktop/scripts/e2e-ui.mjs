@@ -6,10 +6,9 @@
  */
 import { chromium } from 'playwright'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const BASE_URL = process.env.BASE_URL || 'http://127.0.0.1:5173'
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173'
 const SPACE_PATH = process.env.SPACE_PATH || ''
 const ARTIFACTS = process.env.ARTIFACTS_DIR || '/opt/cursor/artifacts'
 mkdirSync(ARTIFACTS, { recursive: true })
@@ -69,7 +68,7 @@ async function main() {
   )
 
   // Back to Studio
-  await page.getByRole('button', { name: /^Studio$/i }).click()
+  await page.getByRole('button', { name: /^Chat$/i }).click()
   await page.waitForTimeout(500)
 
   // Create space via New Space — use prompt fallback path by injecting API create if dialog unavailable.
@@ -77,11 +76,10 @@ async function main() {
   page.once('dialog', async (dialog) => {
     await dialog.accept(SPACE_PATH)
   })
-  await page.getByRole('button', { name: /\+ New Space/i }).click()
+  await page.getByRole('button', { name: /New Space/i }).click()
   await page.waitForTimeout(600)
 
   // Modal may appear after prompt
-  const nameInput = page.getByPlaceholder(/name/i).or(page.locator('input').first())
   if (await page.getByRole('button', { name: /Create|Add|Save/i }).count()) {
     const createBtn = page.getByRole('button', { name: /Create Space|Create|Add Space|Save/i }).first()
     if (await createBtn.count()) await createBtn.click()
@@ -96,15 +94,19 @@ async function main() {
   }
 
   // Trust banner
-  const trustBtn = page.getByRole('button', { name: /Trust Folder/i })
+  const trustBtn = page.getByRole('button', { name: /Trust folder/i })
   if (await trustBtn.count()) {
     await trustBtn.click()
     await page.waitForTimeout(1000)
   }
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="composer-input"]')
+    return el instanceof HTMLTextAreaElement && !el.disabled
+  })
   await page.screenshot({ path: join(ARTIFACTS, 'e2e-studio-after-trust.png'), fullPage: true })
 
   // Banner should clear
-  const bannerStill = await page.getByText(/Trust this folder/i).count()
+  const bannerStill = await page.getByText(/Trust this Space/i).count()
   assert(bannerStill === 0, 'Trust banner still visible after Trust Folder')
 
   // Sidebar should show Trusted (not Untrusted for active)
@@ -112,7 +114,7 @@ async function main() {
   page.once('dialog', async (dialog) => {
     await dialog.accept(SPACE_PATH)
   })
-  await page.getByRole('button', { name: /\+ New Space/i }).click()
+  await page.getByRole('button', { name: /New Space/i }).click()
   await page.waitForTimeout(800)
   // Should not create a second entry — count Desktop/Project labels
   const spaceLabels = await page.locator('aside').getByText(/Untrusted|Trusted|Read-Only/i).count()
@@ -120,7 +122,7 @@ async function main() {
   assert(spaceLabels >= 1, 'expected at least one space badge')
 
   // Chat: Shift+Enter newline, Enter send
-  const ta = page.getByPlaceholder(/Message your agent/i)
+  const ta = page.getByTestId('composer-input')
   await ta.click()
   await ta.fill('line one')
   await ta.press('Shift+Enter')
@@ -128,9 +130,12 @@ async function main() {
   const val = await ta.inputValue()
   assert(val.includes('\n'), 'Shift+Enter should insert newline')
 
-  // Clear and send a simple mock prompt
-  await page.getByRole('button', { name: /Mock demo/i }).click()
-  await page.waitForTimeout(200)
+  // Mock demo must fill the visible composer before send
+  await page.getByRole('button', { name: /mock demo/i }).click()
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="composer-input"]')
+    return el instanceof HTMLTextAreaElement && el.value.includes('Summarize what Harnix')
+  })
   await page.getByRole('button', { name: /^Send$/i }).click()
   await page.waitForTimeout(2500)
   await page.screenshot({ path: join(ARTIFACTS, 'e2e-studio-chat.png'), fullPage: true })
